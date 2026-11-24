@@ -1,0 +1,209 @@
+
+  /* ------------------------------------------------------------------ *
+   * PANEL: the floating control panel. It lives in a closed-off Shadow DOM
+   * so the page's CSS cannot break it and it cannot break the page, and it
+   * is never part of the saved copy.
+   * ------------------------------------------------------------------ */
+  const LOGO_SVG = '<svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2a55f5"/>' +
+    '<path d="M16 16a1.5 1.5 0 0 1 3 0a3.5 3.5 0 0 1-7 0a5.5 5.5 0 0 1 11 0a7.5 7.5 0 0 1-15 0" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>' +
+    '<circle cx="23.2" cy="9.2" r="1.7" fill="#f5b93a"/></svg>';
+
+  const PANEL_CSS = [
+    ':host{all:initial}',
+    '*{box-sizing:border-box}',
+    '[hidden]{display:none!important}',
+    '.card{width:344px;max-width:calc(100vw - 24px);background:#eef2f5;color:#0e1b2c;border:1px solid #c9d3dd;border-radius:14px;',
+    'box-shadow:0 18px 50px rgba(14,27,44,.35),0 2px 6px rgba(14,27,44,.2);font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}',
+    'header{display:flex;align-items:center;gap:10px;padding:12px 12px 10px 14px;background:#fff;border-bottom:1px solid #c9d3dd}',
+    '.brand{display:flex;flex-direction:column;line-height:1.15;flex:1;min-width:0}',
+    '.brand b{font:700 15px/1.1 Georgia,"Iowan Old Style",Palatino,serif;letter-spacing:.2px}',
+    '.brand small{color:#5a6b80;font-size:11px}',
+    '.ib{all:unset;cursor:pointer;width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:#5a6b80;font-size:16px}',
+    '.ib:hover{background:#e3e9ef;color:#0e1b2c}',
+    '.ib:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #2a55f5;outline-offset:2px}',
+    'section{padding:14px}',
+    '.lead{margin:0 0 12px;color:#33445a}',
+    '.opts{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin:0 0 12px}',
+    '.opts label{display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-size:12.5px}',
+    '.opts input{margin:2px 0 0;accent-color:#2a55f5}',
+    '.row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 12px;font-size:12.5px}',
+    'select{font:inherit;padding:5px 8px;border:1px solid #c9d3dd;border-radius:7px;background:#fff;color:#0e1b2c;max-width:210px}',
+    'button.primary{all:unset;box-sizing:border-box;display:block;width:100%;text-align:center;cursor:pointer;background:#2a55f5;color:#fff;font:600 14px/1 system-ui,sans-serif;padding:12px 14px;border-radius:10px}',
+    'button.primary:hover{background:#1f45d6}',
+    'button.sec{all:unset;box-sizing:border-box;cursor:pointer;text-align:center;font:600 12.5px/1 system-ui,sans-serif;padding:9px 10px;border-radius:8px;border:1px solid #b8c4d0;background:#fff;color:#0e1b2c}',
+    'button.sec:hover{background:#e3e9ef}',
+    '.hint{margin:10px 0 0;color:#5a6b80;font-size:11.5px}',
+    '.bar{height:8px;background:#d8e0e8;border-radius:99px;overflow:hidden}',
+    '.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2a55f5,#f5b93a);border-radius:99px;transition:width .25s ease}',
+    '#phase{margin:8px 0 6px;font-weight:600}',
+    '#log{list-style:none;margin:0 0 12px;padding:8px 10px;background:#fff;border:1px solid #c9d3dd;border-radius:8px;max-height:112px;overflow:auto;font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#33445a}',
+    '#log li{white-space:pre-wrap;word-break:break-word}',
+    '.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 12px}',
+    '.stat{background:#fff;border:1px solid #c9d3dd;border-radius:9px;padding:8px 9px}',
+    '.stat b{display:block;font:700 18px/1.1 Georgia,Palatino,serif}',
+    '.stat span{color:#5a6b80;font-size:11px}',
+    '.warn{margin:0 0 12px;padding:8px 10px;border-radius:8px;background:#fff6e0;border:1px solid #f0d28a;color:#6b4e00;font-size:12px}',
+    '.warn ul{margin:4px 0 0;padding-left:16px}',
+    '.btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}',
+    '.ok{color:#17784c;font-weight:600;margin:0 0 10px}',
+    '.pill{all:unset;cursor:pointer;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #c9d3dd;border-radius:99px;padding:6px 14px 6px 6px;box-shadow:0 8px 24px rgba(14,27,44,.3);font:600 13px/1 system-ui,sans-serif;color:#0e1b2c}',
+    '@media (prefers-reduced-motion:reduce){.bar i{transition:none}}',
+  ].join('');
+
+  const PANEL_HTML =
+    '<div class="card" id="card">' +
+      '<header>' + LOGO_SVG +
+        '<div class="brand"><b>PageFossil</b><small>v' + VERSION + ' &middot; saves this page, every dropdown included</small></div>' +
+        '<button class="ib" id="min" title="Minimize" aria-label="Minimize">&#8211;</button>' +
+        '<button class="ib" id="x" title="Close" aria-label="Close">&#215;</button>' +
+      '</header>' +
+
+      '<section id="view-idle">' +
+        '<p class="lead">Open any collapsed sections first, then capture. PageFossil opens each dropdown, reads every option, and saves one offline file.</p>' +
+        '<div class="opts">' +
+          '<label><input type="checkbox" id="o-menus"> Record menus &amp; toggles</label>' +
+          '<label><input type="checkbox" id="o-iframes"> Include iframes</label>' +
+          '<label><input type="checkbox" id="o-images"> Embed images</label>' +
+          '<label><input type="checkbox" id="o-fonts"> Embed fonts</label>' +
+          '<label title="Types a-z into empty type-ahead dropdowns. Slow."><input type="checkbox" id="o-typeahead"> Probe type-ahead (slow)</label>' +
+          '<label title="Do not copy what you typed into the form"><input type="checkbox" id="o-redact"> Redact my answers</label>' +
+        '</div>' +
+        '<label class="row">Output <select id="o-output"><option value="zip">ZIP: page + JSON + CSV</option><option value="html">Single HTML file</option></select></label>' +
+        '<button class="primary" id="go">Capture this page</button>' +
+        '<p class="hint">Nothing leaves your browser. The file is built on this device.</p>' +
+      '</section>' +
+
+      '<section id="view-run" hidden>' +
+        '<div class="bar"><i id="bar"></i></div>' +
+        '<div id="phase">Starting&hellip;</div>' +
+        '<ul id="log"></ul>' +
+        '<button class="sec" id="cancel" style="width:100%">Cancel</button>' +
+      '</section>' +
+
+      '<section id="view-done" hidden>' +
+        '<p class="ok" id="doneline">Captured.</p>' +
+        '<div class="stats" id="stats"></div>' +
+        '<div class="warn" id="warns" hidden></div>' +
+        '<button class="primary" id="dl">Download</button>' +
+        '<div class="btns">' +
+          '<button class="sec" id="dl-html">HTML only</button>' +
+          '<button class="sec" id="preview">Preview</button>' +
+          '<button class="sec" id="copy">Copy fields (JSON)</button>' +
+          '<button class="sec" id="again">Capture again</button>' +
+        '</div>' +
+        '<p class="hint" id="dlhint">If the browser blocked the automatic download, press Download.</p>' +
+      '</section>' +
+
+      '<section id="view-err" hidden>' +
+        '<p class="warn" id="errmsg"></p>' +
+        '<button class="primary" id="retry">Back</button>' +
+      '</section>' +
+    '</div>' +
+    '<button class="pill" id="pill" hidden>' + LOGO_SVG + '<span>PageFossil</span></button>';
+
+  let panel = null;
+
+  function openPanel() {
+    if (typeof document === 'undefined') return null;
+    if (panel && panel.host.isConnected) { panel.show(); return panel; }
+
+    const host = document.createElement('div');
+    host.setAttribute('data-pagefossil-ui', '');
+    host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+    const sh = host.attachShadow({ mode: 'open' });
+    sh.innerHTML = '<style>' + PANEL_CSS + '</style>' + PANEL_HTML;
+    (document.body || document.documentElement).appendChild(host);
+    const $ = id => sh.getElementById(id);
+
+    const base = Object.assign({}, DEFAULTS, profileConfig(), root.PAGEFOSSIL_CONFIG || {});
+    $('o-menus').checked = !!base.recordToggles;
+    $('o-iframes').checked = !!base.includeIframes;
+    $('o-images').checked = !!base.inlineImages;
+    $('o-fonts').checked = !!base.inlineFonts;
+    $('o-typeahead').checked = !!base.typeaheadProbe;
+    $('o-redact').checked = !!base.redactValues;
+    $('o-output').value = base.output === 'html' ? 'html' : 'zip';
+
+    const readOpts = () => ({
+      recordToggles: $('o-menus').checked, includeIframes: $('o-iframes').checked,
+      inlineImages: $('o-images').checked, inlineFonts: $('o-fonts').checked,
+      typeaheadProbe: $('o-typeahead').checked, redactValues: $('o-redact').checked,
+      output: $('o-output').value,
+    });
+
+    const views = ['idle', 'run', 'done', 'err'];
+    const view = name => views.forEach(v => { $('view-' + v).hidden = v !== name; });
+    const setBar = f => { $('bar').style.width = Math.round(f * 100) + '%'; };
+    const addLog = m => {
+      const li = document.createElement('li'); li.textContent = m;
+      const ul = $('log'); ul.appendChild(li);
+      while (ul.children.length > 60) ul.removeChild(ul.firstChild);
+      ul.scrollTop = ul.scrollHeight;
+    };
+
+    let lastResult = null, lastCfg = null, busy = false;
+
+    function showDone(res, cfg) {
+      const s = res.stats;
+      const stat = (n, l) => '<div class="stat"><b>' + n + '</b><span>' + l + '</span></div>';
+      $('doneline').textContent = 'Captured in ' + res.seconds + ' seconds.';
+      $('stats').innerHTML =
+        stat(s.dropdowns - s.dropdownsEmpty + '/' + s.dropdowns, 'dropdowns read') +
+        stat(s.options, 'options saved') +
+        stat(s.fields, 'form fields') +
+        stat(s.toggles, 'menus recorded') +
+        stat(s.imagesInlined + '/' + s.images, 'images embedded') +
+        stat(Math.round(res.html.length / 1024) + ' KB', 'page size');
+      const w = $('warns');
+      if (res.warnings.length) {
+        w.hidden = false; w.innerHTML = '<b>Heads up</b>';
+        const ul = document.createElement('ul');
+        res.warnings.slice(0, 5).forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
+        if (res.warnings.length > 5) { const li = document.createElement('li'); li.textContent = '+ ' + (res.warnings.length - 5) + ' more in the browser console'; ul.appendChild(li); }
+        w.appendChild(ul);
+      } else { w.hidden = true; }
+      $('dl').textContent = cfg.output === 'html' ? 'Download page (.html)' : 'Download bundle (.zip)';
+      view('done');
+    }
+
+    async function start() {
+      if (busy) return;
+      busy = true; lastCfg = readOpts();
+      $('log').innerHTML = ''; setBar(0); $('phase').textContent = 'Starting\u2026'; view('run');
+      try {
+        const res = await run(lastCfg, { log: addLog, progress: (f, l) => { setBar(f); if (l) $('phase').textContent = l; } });
+        lastResult = res; showDone(res, lastCfg);
+        if (lastCfg.autoDownload !== false && base.autoDownload !== false) { try { saveResult(res, lastCfg.output); } catch (e) {} }
+      } catch (e) {
+        if (String(e && e.message) === 'cancelled') { view('idle'); }
+        else { $('errmsg').textContent = 'Something went wrong: ' + (e && e.message ? e.message : e) + '. Details are in the browser console.'; view('err'); if (typeof console !== 'undefined') console.error(e); }
+      }
+      busy = false;
+    }
+
+    $('go').onclick = start;
+    $('again').onclick = () => view('idle');
+    $('retry').onclick = () => view('idle');
+    $('cancel').onclick = () => { cancel(); $('phase').textContent = 'Cancelling\u2026'; };
+    $('dl').onclick = () => { if (lastResult) saveResult(lastResult, lastCfg.output); };
+    $('dl-html').onclick = () => { if (lastResult) saveResult(lastResult, 'html'); };
+    $('preview').onclick = () => { if (lastResult) window.open(URL.createObjectURL(blobFor(lastResult, 'html').blob), '_blank'); };
+    $('copy').onclick = async () => {
+      if (!lastResult) return;
+      const text = JSON.stringify(lastResult.schema.fields, null, 2);
+      try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; }
+      catch (e) { $('copy').textContent = 'Copy blocked'; }
+      setTimeout(() => { $('copy').textContent = 'Copy fields (JSON)'; }, 1800);
+    };
+    $('min').onclick = () => { $('card').hidden = true; $('pill').hidden = false; };
+    $('pill').onclick = () => { $('card').hidden = false; $('pill').hidden = true; };
+    $('x').onclick = () => { cancel(); host.remove(); panel = null; };
+
+    panel = {
+      host: host, start: start,
+      show: () => { $('card').hidden = false; $('pill').hidden = true; },
+    };
+    return panel;
+  }
+
+  function closePanel() { if (panel) { cancel(); panel.host.remove(); panel = null; } }

@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acme Careers: Product Designer application (PageFossil demo)</title>
+<style>
+  :root { --paper:#eef2f5; --ink:#0e1b2c; --cobalt:#2a55f5; --amber:#f5b93a; --slate:#5a6b80; --rule:#c9d3dd; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  header.site { display:flex; align-items:center; gap:18px; padding:14px 28px; background:#fff; border-bottom:1px solid var(--rule); }
+  header.site .logo { font:700 20px Georgia,"Iowan Old Style",Palatino,serif; flex:1; }
+  header.site .logo i { color:var(--cobalt); font-style:normal; }
+  main { max-width:760px; margin:0 auto; padding:28px 20px 80px; }
+  h1 { font:700 30px/1.15 Georgia,"Iowan Old Style",Palatino,serif; margin:0 0 6px; }
+  h2 { font:700 18px Georgia,Palatino,serif; margin:34px 0 12px; padding-top:18px; border-top:1px solid var(--rule); }
+  p.sub { color:var(--slate); margin:0 0 8px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:14px 18px; }
+  .grid .full { grid-column:1/-1; }
+  .field > label, fieldset > legend { display:block; font-weight:600; margin-bottom:5px; font-size:14px; }
+  .field > label em, legend em { color:#c0392b; font-style:normal; }
+  input[type=text], input[type=email], input[type=tel], textarea, select.native {
+    width:100%; padding:9px 11px; border:1px solid #b8c4d0; border-radius:8px; background:#fff; font:inherit; color:inherit; }
+  textarea { min-height:84px; resize:vertical; }
+  fieldset { border:1px solid var(--rule); border-radius:10px; padding:10px 14px 12px; margin:0; background:#fff; }
+  fieldset label { display:inline-flex; align-items:center; gap:6px; margin-right:16px; font-weight:400; }
+  .btn { background:var(--cobalt); color:#fff; border:0; border-radius:9px; padding:11px 22px; font:600 15px system-ui; cursor:pointer; }
+
+  /* ---- react-select style custom dropdown ---- */
+  .select { position:relative; }
+  .select__control { display:flex; align-items:center; min-height:40px; padding:0 10px; background:#fff; border:1px solid #b8c4d0; border-radius:8px; cursor:pointer; }
+  .select__value-container { display:grid; flex:1; position:relative; min-width:0; }
+  .select__placeholder, .select__single-value { grid-area:1/1; color:#8896a6; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .select__single-value { color:var(--ink); }
+  .select__control input { grid-area:1/1; border:0; outline:0; background:transparent; font:inherit; min-width:2px; width:100%; padding:0; }
+  .select__indicators { color:var(--slate); padding-left:8px; }
+  .select__menu { position:absolute; z-index:20; left:0; right:0; top:calc(100% + 4px); background:#fff; border:1px solid #b8c4d0; border-radius:8px; box-shadow:0 10px 30px rgba(14,27,44,.18); }
+  .select__menu [role=listbox] { max-height:210px; overflow:auto; padding:4px 0; }
+  .select__option { padding:8px 12px; cursor:pointer; }
+  .select__option:hover { background:#e8f0fe; }
+  .select__notice { padding:10px 12px; color:var(--slate); }
+
+  /* ---- button + hidden list ---- */
+  .lb { position:relative; }
+  .lb > button { width:100%; text-align:left; padding:9px 11px; border:1px solid #b8c4d0; border-radius:8px; background:#fff; font:inherit; cursor:pointer; }
+  .lb ul { position:absolute; z-index:20; left:0; right:0; margin:4px 0 0; padding:4px 0; list-style:none; background:#fff; border:1px solid #b8c4d0; border-radius:8px; box-shadow:0 10px 30px rgba(14,27,44,.18); }
+  .lb li { padding:8px 12px; cursor:pointer; } .lb li:hover { background:#e8f0fe; }
+  .lb ul[hidden] { display:none; }
+
+  /* ---- header menus (hover + click) ---- */
+  .lang, .dropdown { position:relative; }
+  .lang > button, .dropdown > button { background:none; border:1px solid var(--rule); border-radius:8px; padding:7px 12px; font:inherit; cursor:pointer; }
+  .lang-menu, .dropdown-panel { display:none; position:absolute; right:0; top:100%; margin-top:6px; min-width:160px; background:#fff; border:1px solid var(--rule); border-radius:8px; box-shadow:0 10px 30px rgba(14,27,44,.18); padding:6px 0; z-index:30; }
+  .lang.open .lang-menu, .dropdown.open .dropdown-panel { display:block; }
+  .lang-menu a, .dropdown-panel a { display:block; padding:7px 14px; color:var(--ink); text-decoration:none; } .lang-menu a:hover, .dropdown-panel a:hover { background:#e8f0fe; }
+
+  /* ---- FAQ ---- */
+  .faq button { width:100%; text-align:left; background:#fff; border:1px solid var(--rule); border-radius:8px; padding:11px 14px; font:600 15px system-ui; cursor:pointer; margin-top:8px; }
+  .faq .ans { padding:10px 14px; color:var(--slate); }
+
+  /* ---- newsletter popup ---- */
+  .modal { position:fixed; inset:0; z-index:1000; background:rgba(14,27,44,.55); display:grid; place-items:center; }
+  .modal[hidden] { display:none; }
+  .modal .box { width:min(420px,92vw); background:#fff; border-radius:14px; padding:24px; box-shadow:0 30px 80px rgba(0,0,0,.4); }
+  .modal h3 { margin:0 0 6px; font:700 20px Georgia,serif; }
+  .modal .row { display:flex; gap:10px; margin-top:16px; }
+  .modal .ghost { background:none; border:1px solid var(--rule); border-radius:9px; padding:10px 16px; font:600 14px system-ui; cursor:pointer; }
+  canvas { background:#fff; border:1px solid var(--rule); border-radius:10px; max-width:100%; }
+  iframe { width:100%; height:150px; border:1px solid var(--rule); border-radius:10px; background:#fff; }
+</style>
+</head>
+<body>
+
+<header class="site">
+  <div class="logo">Acme<i>Careers</i></div>
+  <div class="dropdown" id="help">
+    <button type="button" aria-expanded="false" aria-controls="help-panel" id="help-btn">Help</button>
+    <div class="dropdown-panel" id="help-panel"><a href="#faq">Application FAQ</a><a href="#contact">Contact recruiting</a><a href="#privacy">Privacy notice</a></div>
+  </div>
+  <div class="lang" id="lang">
+    <button type="button">English</button>
+    <div class="lang-menu"><a href="#en">English</a><a href="#es">Español</a><a href="#fr">Français</a><a href="#de">Deutsch</a><a href="#pt">Português</a><a href="#hi">हिन्दी</a></div>
+  </div>
+</header>
+
+<main>
+  <h1>Product Designer</h1>
+  <p class="sub">Remote, Europe &middot; Full time. This page is the PageFossil demo and test bench.</p>
+
+  <form id="app" onsubmit="return false">
+    <h2>About you</h2>
+    <div class="grid">
+      <div class="field"><label for="first">First name <em>*</em></label><input type="text" id="first" name="first_name" required></div>
+      <div class="field"><label for="email">Email <em>*</em></label><input type="email" id="email" name="email" required></div>
+      <div class="field"><label for="phone">Phone</label><input type="tel" id="phone" name="phone" placeholder="+49 30 1234567"></div>
+      <div class="field"><label for="country">Country <em>*</em></label>
+        <select class="native" id="country" name="country" required></select></div>
+      <div class="field full"><label for="langs">Languages you speak</label>
+        <select class="native" id="langs" name="languages" multiple size="4"></select></div>
+    </div>
+
+    <h2>Where you are</h2>
+    <div class="grid">
+      <div class="field"><label for="loc">Current city <em>*</em></label>
+        <div class="select"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select city</div>
+          <input id="loc" role="combobox" aria-controls="loc-listbox" aria-expanded="false" aria-autocomplete="list" autocomplete="off"></div>
+          <div class="select__indicators">&#9662;</div></div></div></div>
+      <div class="field"><label id="exp-label">Experience level</label>
+        <div class="lb"><button type="button" id="exp-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="exp-label exp-btn">Choose a level</button>
+          <ul role="listbox" id="exp-list" hidden><li role="option">Intern</li><li role="option">Junior (0-2 years)</li><li role="option">Mid-level (3-5 years)</li><li role="option">Senior (6-9 years)</li><li role="option">Lead / Principal (10+ years)</li></ul></div></div>
+    </div>
+
+    <h2>Background</h2>
+    <div class="grid">
+      <div class="field"><label for="uni">University <em>*</em> <small style="font-weight:400;color:#5a6b80">(long list, loads as you scroll)</small></label>
+        <div class="select"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select university</div>
+          <input id="uni" role="combobox" aria-controls="uni-listbox" aria-expanded="false" aria-autocomplete="list" autocomplete="off"></div>
+          <div class="select__indicators">&#9662;</div></div></div></div>
+      <div class="field"><label for="emp">Current employer <small style="font-weight:400;color:#5a6b80">(type to search)</small></label>
+        <div class="select"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Start typing</div>
+          <input id="emp" role="combobox" aria-controls="emp-listbox" aria-expanded="false" aria-autocomplete="list" autocomplete="off"></div>
+          <div class="select__indicators">&#9662;</div></div></div></div>
+      <fieldset class="full"><legend>Are you authorized to work in the EU? <em>*</em></legend>
+        <label><input type="radio" name="auth" value="yes"> Yes</label><label><input type="radio" name="auth" value="visa"> Yes, with sponsorship</label><label><input type="radio" name="auth" value="no"> No</label></fieldset>
+      <div class="field"><span style="display:block;font-weight:600;font-size:14px;margin-bottom:5px">How would you rate your Figma skills?</span><star-rating></star-rating></div>
+      <div class="field"><label>Salary expectations (k EUR)</label><canvas id="chart" width="330" height="110" aria-label="Salary bands"></canvas></div>
+      <div class="field full"><label for="cover">Cover letter</label><textarea id="cover" name="cover" placeholder="Tell us what you would design first."></textarea></div>
+      <div class="field full"><label>Referral</label>
+        <iframe id="referral" title="Referral form" srcdoc="<style>body{font:14px system-ui;margin:12px}label{font-weight:600;display:block;margin:0 0 4px}select,input{width:100%;padding:8px;border:1px solid #b8c4d0;border-radius:6px;margin-bottom:10px}</style><label for='src'>How did you hear about us?</label><select id='src' name='source'><option value=''>Select&hellip;</option><option>Employee referral</option><option>LinkedIn</option><option>Job board</option><option>Conference</option></select><label for='who'>Referrer name</label><input id='who' name='referrer'>"></iframe></div>
+      <label class="full" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="agree" name="agree" required> I agree to the privacy notice <em style="color:#c0392b;font-style:normal">*</em></label>
+    </div>
+    <p style="margin-top:22px"><button class="btn" type="submit">Submit application</button></p>
+  </form>
+
+  <h2 id="faq">Application FAQ</h2>
+  <div class="faq">
+    <button type="button" aria-expanded="false" aria-controls="a1">How long does the process take?</button>
+    <div class="ans" id="a1" hidden>Usually three weeks from first call to offer.</div>
+    <button type="button" aria-expanded="false" aria-controls="a2">Can I apply for more than one role?</button>
+    <div class="ans" id="a2" hidden>Yes, but we will review each application on its own.</div>
+  </div>
+</main>
+
+<div class="modal" id="newsletter" role="dialog" aria-modal="true" aria-label="Newsletter">
+  <div class="box"><h3>Acme needs your help</h3><p>Join the talent community and hear about new roles first.</p>
+    <div class="row"><button class="btn" type="button" id="sub">Join</button><button class="ghost" type="button" id="notnow">Not now</button></div></div>
+</div>
+
+<script>
+(function () {
+  var COUNTRIES = ['Argentina','Australia','Austria','Belgium','Brazil','Bulgaria','Canada','Chile','Colombia','Croatia','Czechia','Denmark','Egypt','Estonia','Finland','France','Germany','Greece','Hungary','Iceland','India','Indonesia','Ireland','Israel','Italy','Japan','Kenya','Latvia','Lithuania','Mexico','Netherlands','New Zealand','Nigeria','Norway','Poland','Portugal','Romania','Singapore','Slovakia','Spain','Sweden','Switzerland','Turkey','Ukraine','United Kingdom','United States'];
+  var LANGS = ['English','German','French','Spanish','Portuguese','Italian','Dutch','Polish','Hindi','Japanese'];
+  var CITIES = ['Amsterdam','Athens','Barcelona','Belgrade','Berlin','Bratislava','Brussels','Bucharest','Budapest','Cologne','Copenhagen','Dublin','Edinburgh','Frankfurt','Geneva','Gothenburg','Hamburg','Helsinki','Istanbul','Kyiv','Lisbon','Ljubljana','London','Lyon','Madrid','Malmo','Manchester','Milan','Munich','Oslo','Paris','Porto','Prague','Riga','Rome','Rotterdam','Sofia','Stockholm','Tallinn','Valencia','Vienna','Vilnius','Warsaw','Zagreb','Zurich'];
+  var UNIS = []; CITIES.forEach(function (c) { UNIS.push(c + ' University'); }); CITIES.forEach(function (c) { UNIS.push(c + ' Institute of Technology'); }); CITIES.slice(0, 30).forEach(function (c) { UNIS.push(c + ' School of Design'); });
+  var PREF = ['Northwind','Bluepeak','Quartz','Harbor','Lumen','Fernhill','Copperline','Stonebridge','Tidal','Evergreen','Redwood','Silverleaf','Ironwood','Skyline','Meridian','Cobalt','Alder','Juniper','Granite','Harvest'];
+  var SUFF = ['Labs','Systems','Studio','Group','Software','Analytics','Works','Partners','Digital','Cloud'];
+  var EMPLOYERS = []; PREF.forEach(function (p) { SUFF.forEach(function (s) { EMPLOYERS.push(p + ' ' + s); }); });
+
+  function fill(sel, list, placeholder) {
+    if (placeholder) sel.appendChild(new Option(placeholder, ''));
+    list.forEach(function (x) { sel.appendChild(new Option(x, x.toLowerCase().replace(/\W+/g, '-'))); });
+  }
+  fill(document.getElementById('country'), COUNTRIES, 'Select a country');
+  fill(document.getElementById('langs'), LANGS);
+
+  /* ---------- react-select style combobox: only ONE menu open at a time ---------- */
+  var closers = [];
+  function closeAllExcept(me) { closers.forEach(function (c) { if (c !== me) c(); }); }
+
+  function makeSelect(id, getOptions, opts) {
+    opts = opts || {};
+    var input = document.getElementById(id), control = input.closest('.select__control'), wrap = control.parentElement;
+    var menu = null, list = null, shown = 0, current = [];
+    function render(reset) {
+      var items = current.slice(0, opts.virtual ? shown : current.length);
+      if (reset) list.innerHTML = '';
+      if (!current.length) { list.innerHTML = '<div class="select__notice">' + (opts.typeahead && !input.value ? 'Type to search' : 'No options') + '</div>'; return; }
+      var from = reset ? 0 : list.querySelectorAll('.select__option').length;
+      items.slice(from).forEach(function (t) {
+        var d = document.createElement('div'); d.className = 'select__option'; d.setAttribute('role', 'option'); d.textContent = t;
+        d.addEventListener('mousedown', function (e) { e.preventDefault(); choose(t); });
+        list.appendChild(d);
+      });
+    }
+    function refresh() { current = getOptions(input.value); shown = 30; render(true); }
+    function open() {
+      closeAllExcept(close);
+      if (menu) return;
+      menu = document.createElement('div'); menu.className = 'select__menu';
+      list = document.createElement('div'); list.setAttribute('role', 'listbox'); list.id = id + '-listbox';
+      menu.appendChild(list); wrap.appendChild(menu);
+      input.setAttribute('aria-expanded', 'true');
+      if (opts.virtual) list.addEventListener('scroll', function () {
+        if (list.scrollTop + list.clientHeight >= list.scrollHeight - 20 && shown < current.length) { shown += 30; render(false); }
+      });
+      refresh();
+    }
+    function close() { if (!menu) return; menu.remove(); menu = list = null; input.setAttribute('aria-expanded', 'false'); input.value = ''; }
+    function choose(t) {
+      var vc = control.querySelector('.select__value-container');
+      var ph = vc.querySelector('.select__placeholder'); if (ph) ph.style.display = 'none';
+      var sv = vc.querySelector('.select__single-value');
+      if (!sv) { sv = document.createElement('div'); sv.className = 'select__single-value'; vc.insertBefore(sv, vc.firstChild); }
+      sv.textContent = t; close();
+    }
+    closers.push(close);
+    control.addEventListener('mousedown', function (e) { if (e.target !== input || !menu) { if (menu && e.target !== input) close(); else open(); } });
+    input.addEventListener('input', function () { open(); refresh(); });
+    input.addEventListener('keydown', function (e) { if (e.key === 'ArrowDown') open(); if (e.key === 'Escape') close(); });
+    document.addEventListener('mousedown', function (e) { if (!wrap.contains(e.target)) close(); });
+  }
+  makeSelect('loc', function () { return CITIES; });
+  makeSelect('uni', function (q) { q = q.toLowerCase(); return UNIS.filter(function (u) { return u.toLowerCase().indexOf(q) > -1; }); }, { virtual: true });
+  makeSelect('emp', function (q) { q = q.toLowerCase(); return q ? EMPLOYERS.filter(function (u) { return u.toLowerCase().indexOf(q) > -1; }).slice(0, 10) : []; }, { typeahead: true });
+
+  /* ---------- button + hidden listbox ---------- */
+  (function () {
+    var btn = document.getElementById('exp-btn'), ul = document.getElementById('exp-list');
+    function close() { ul.hidden = true; btn.setAttribute('aria-expanded', 'false'); }
+    closers.push(close);
+    btn.addEventListener('click', function () { closeAllExcept(close); ul.hidden = !ul.hidden; btn.setAttribute('aria-expanded', String(!ul.hidden)); });
+    ul.addEventListener('click', function (e) { if (e.target.tagName === 'LI') { btn.textContent = e.target.textContent; close(); } });
+    document.addEventListener('mousedown', function (e) { if (!btn.parentElement.contains(e.target)) close(); });
+  })();
+
+  /* ---------- header menus ---------- */
+  var lang = document.getElementById('lang');
+  lang.addEventListener('mouseenter', function () { lang.classList.add('open'); });
+  lang.addEventListener('mouseleave', function () { lang.classList.remove('open'); });
+  var help = document.getElementById('help'), helpBtn = document.getElementById('help-btn');
+  helpBtn.addEventListener('click', function () { var o = help.classList.toggle('open'); helpBtn.setAttribute('aria-expanded', String(o)); });
+  document.addEventListener('click', function (e) { if (!help.contains(e.target)) { help.classList.remove('open'); helpBtn.setAttribute('aria-expanded', 'false'); } });
+
+  /* ---------- FAQ ---------- */
+  document.querySelectorAll('.faq button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = document.getElementById(b.getAttribute('aria-controls')), open = b.getAttribute('aria-expanded') === 'true';
+      b.setAttribute('aria-expanded', String(!open)); p.hidden = open;
+    });
+  });
+
+  /* ---------- popup ---------- */
+  function hideModal() { document.getElementById('newsletter').hidden = true; }
+  document.getElementById('notnow').addEventListener('click', hideModal);
+  document.getElementById('sub').addEventListener('click', hideModal);
+
+  /* ---------- canvas chart ---------- */
+  (function () {
+    var c = document.getElementById('chart').getContext('2d'), v = [38, 52, 61, 74, 90], x = 18;
+    c.fillStyle = '#eef2f5'; c.fillRect(0, 0, 330, 110);
+    v.forEach(function (h, i) { c.fillStyle = i === 3 ? '#f5b93a' : '#2a55f5'; c.fillRect(x, 100 - h, 44, h); x += 62; });
+    c.fillStyle = '#0e1b2c'; c.font = '11px sans-serif'; c.fillText('junior', 22, 108); c.fillText('lead', 270, 108);
+  })();
+
+  /* ---------- web component with an open shadow root ---------- */
+  customElements.define('star-rating', class extends HTMLElement {
+    connectedCallback() {
+      var r = this.attachShadow({ mode: 'open' });
+      r.innerHTML = '<style>:host{display:block}button{all:unset;cursor:pointer;font-size:26px;color:#c9d3dd;padding:0 2px}button.on{color:#f5b93a}</style>' +
+        [1, 2, 3, 4, 5].map(function (n) { return '<button type="button" data-n="' + n + '" aria-label="' + n + ' stars">\u2605</button>'; }).join('');
+      var btns = [].slice.call(r.querySelectorAll('button'));
+      btns.forEach(function (b) { b.addEventListener('click', function () { btns.forEach(function (x, i) { x.classList.toggle('on', i < +b.dataset.n); }); }); });
+    }
+  });
+})();
+</script>
+</body>
+</html>
