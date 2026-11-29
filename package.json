@@ -16,13 +16,13 @@
   ],
   "license": "MIT",
   "type": "module",
-  "homepage": "https://YOUR_USERNAME.github.io/pagefossil/",
+  "homepage": "https://abhishek6966.github.io/pagefossil/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/YOUR_USERNAME/pagefossil.git"
+    "url": "git+https://github.com/abhishek6966/pagefossil.git"
   },
   "bugs": {
-    "url": "https://github.com/YOUR_USERNAME/pagefossil/issues"
+    "url": "https://github.com/abhishek6966/pagefossil/issues"
   },
   "bin": {
     "pagefossil": "cli/pagefossil-cli.mjs"

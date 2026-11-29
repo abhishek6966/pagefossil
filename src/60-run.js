@@ -89,7 +89,7 @@
 
   /* ---------- packaging ---------- */
   const README_TXT = [
-    'Saved with PageFossil - https://github.com/YOUR_USERNAME/pagefossil',
+    'Saved with PageFossil - https://github.com/abhishek6966/pagefossil',
     '',
     'page.html          The page as one file. Open it in any browser; dropdowns, menus and popups work offline.',
     'form-fields.json   Observed form fields: label, type, required, name/id, captured options and coverage.',

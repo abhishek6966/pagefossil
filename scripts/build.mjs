@@ -14,7 +14,13 @@ mkdirSync(join(root, 'dist'), { recursive: true });
 writeFileSync(join(root, 'dist/pagefossil.js'), code);
 
 // bookmarklet: the whole script, URL-encoded (works on pages whose CSP blocks loading remote scripts)
-writeFileSync(join(root, 'dist/bookmarklet.txt'), 'javascript:' + encodeURIComponent(code));
+const bookmarklet = 'javascript:' + encodeURIComponent(code);
+writeFileSync(join(root, 'dist/bookmarklet.txt'), bookmarklet);
+writeFileSync(join(root, 'docs/bookmarklet.txt'), bookmarklet);
+// Install links must work even before any site JavaScript fetch completes.
+const landingPath = join(root, 'docs/index.html');
+const landing = readFileSync(landingPath, 'utf8');
+writeFileSync(landingPath, landing.replace(/(data-bookmarklet href=")[^"]*(")/g, (_, a, b) => a + bookmarklet + b));
 
 // keep the extension's version in step with package.json
 const manifestPath = join(root, 'extension/manifest.json');

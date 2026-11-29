@@ -1,7 +1,7 @@
 /*!
  * PageFossil v__VERSION__
  * Save any web page, including every dropdown's full option list, as one offline HTML file.
- * MIT License. https://github.com/YOUR_USERNAME/pagefossil
+ * MIT License. https://github.com/abhishek6966/pagefossil
  */
 (function () {
   'use strict';

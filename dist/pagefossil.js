@@ -1,7 +1,7 @@
 /*!
  * PageFossil v1.3.1
  * Save any web page, including every dropdown's full option list, as one offline HTML file.
- * MIT License. https://github.com/YOUR_USERNAME/pagefossil
+ * MIT License. https://github.com/abhishek6966/pagefossil
  */
 (function () {
   'use strict';
@@ -2272,7 +2272,7 @@
 
   /* ---------- packaging ---------- */
   const README_TXT = [
-    'Saved with PageFossil - https://github.com/YOUR_USERNAME/pagefossil',
+    'Saved with PageFossil - https://github.com/abhishek6966/pagefossil',
     '',
     'page.html          The page as one file. Open it in any browser; dropdowns, menus and popups work offline.',
     'form-fields.json   Observed form fields: label, type, required, name/id, captured options and coverage.',

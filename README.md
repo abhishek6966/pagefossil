@@ -12,13 +12,21 @@
 
 Explore dropdowns, lazy-loaded lists and conditional fields. Save a replayable offline HTML page alongside structured form data.
 
-[Install](#install) · [How to use](#quick-start) · [Features](#what-it-handles) · [Export files](#understanding-your-download) · [Architecture](#how-it-works) · [GitHub publishing](#publishing-your-copy-on-github)
+[Official website](https://abhishek6966.github.io/pagefossil/) · [Watch demo](#watch-the-demo) · [Install](#install) · [How to use](#quick-start) · [Features](#what-it-handles) · [Export files](#understanding-your-download) · [Architecture](#how-it-works) · [GitHub publishing](#publishing-your-copy-on-github)
 
 <sub>Animated graphics are local repository assets. <a href="assets/readme-hero.png">Static header</a> · <a href="CHANGELOG.md">Release history</a></sub>
 
 </div>
 
 ---
+
+## Watch the demo
+
+[![PageFossil animated demo preview](assets/pagefossil-demo-preview.gif)](https://abhishek6966.github.io/pagefossil/#watch)
+
+**[▶ Watch the full 54-second demo](https://abhishek6966.github.io/pagefossil/#watch)** · [MP4 in the repository](docs/assets/pagefossil-demo.mp4) · [Try the interactive demo](https://abhishek6966.github.io/pagefossil/demo.html)
+
+The GIF plays directly in this README. The full MP4 plays in the GitHub Pages video player; the repository copy is also available if Pages is not yet deployed. The walkthrough combines product screenshots and illustrative animations.
 
 ## What's new in v1.3.1
 
@@ -112,11 +120,17 @@ Job Application/
 
 ### Option A: Bookmarklet (fastest)
 
-1. After the repository owner has enabled GitHub Pages, open the **[project website](https://YOUR_USERNAME.github.io/pagefossil/)** and **drag the blue PageFossil button to your bookmarks bar** (show the bar with `Ctrl/Cmd + Shift + B`). You can also create the bookmark manually from `dist/bookmarklet.txt` below; no hosted site is required.
-2. Open the page you want to keep.
-3. Click the bookmark, then **Capture this page**.
+1. Open the **[bookmarklet installation page](https://abhishek6966.github.io/pagefossil/#install)**. Under the Bookmarklet tab, find **PageFossil ↗ Drag to bookmarks**.
+2. Show the bookmarks bar: `Ctrl + Shift + B` on Windows/Linux or `Cmd + Shift + B` on macOS.
+3. Drag the blue button onto the bookmarks bar. Do not merely click it on the website.
+4. Open the [interactive demo](https://abhishek6966.github.io/pagefossil/demo.html) or an authorized target webpage.
+5. Click the saved PageFossil bookmark in the browser bar, then **Capture this page**.
 
-The bookmarklet contains the whole tool, so it needs no server and works on sites that block loading outside scripts. If a site's security policy still blocks it, use Option B or C.
+<p align="center"><img src="assets/readme-bookmarklet-install.png" alt="Option A installation panel: blue PageFossil drag button, Copy bookmarklet URL and Download URL controls" width="100%"></p>
+
+**Manual fallback:** Click **Copy bookmarklet URL** on the installation page, or open [dist/bookmarklet.txt](dist/bookmarklet.txt) and copy its complete `javascript:` URL. In Chrome Bookmark Manager (`Ctrl + Shift + O`), add a bookmark named PageFossil, paste the URL into its URL field, and save it to the Bookmarks bar. The link contains the full tool. Some browsers or sites limit bookmarklets; use Option B if installation or execution fails.
+
+**If the website looks like a plain GitHub README:** the repository may be publishing its root instead of `/docs`. Follow [the Pages publishing steps](#enable-the-public-website-and-bookmarklet). Until deployment is corrected, Option B or the manual local bookmarklet method works without GitHub Pages.
 
 <details>
 <summary>Build the bookmarklet yourself</summary>
@@ -158,7 +172,7 @@ Designed for Chrome 111+ and compatible Chromium browsers such as Edge and Brave
 ### Option D: Command line (batch, headless)
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/pagefossil.git && cd pagefossil
+git clone https://github.com/abhishek6966/pagefossil.git && cd pagefossil
 npm install --no-save playwright
 npx playwright install chromium
 
@@ -236,7 +250,7 @@ The project contains automated tests for these patterns, including the [demo pag
 | Write requests and dialogs from the page blocked while it clicks; action-looking buttons skipped; review step; activity report | Tested (see [Safety](#safety-what-pagefossil-clicks-and-what-it-blocks)) |
 | A list the page leaves open is never credited to the next dropdown | Tested |
 | The extension, the bookmarklet, the CLI and the ZIP bundle | Tested |
-| Real job sites (Greenhouse, Lever, Workday, Oracle, Ashby) and business apps (Jira, Salesforce and similar dashboards) | **Not yet verified.** The demo and the risk fixture reproduce common patterns; please [report results](https://github.com/YOUR_USERNAME/pagefossil/issues/new?template=site_report.md). On live business apps, read [Safety](#safety-what-pagefossil-clicks-and-what-it-blocks) first |
+| Real job sites (Greenhouse, Lever, Workday, Oracle, Ashby) and business apps (Jira, Salesforce and similar dashboards) | **Not yet verified.** The demo and the risk fixture reproduce common patterns; please [report results](https://github.com/abhishek6966/pagefossil/issues/new?template=site_report.md). On live business apps, read [Safety](#safety-what-pagefossil-clicks-and-what-it-blocks) first |
 | Firefox / Safari | Not tested (the bookmarklet and console method should work) |
 
 ---
@@ -483,7 +497,7 @@ pagefossil/
 ## Development
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/pagefossil.git && cd pagefossil
+git clone https://github.com/abhishek6966/pagefossil.git && cd pagefossil
 npm run build                      # src/*.js  ->  dist/, extension/, docs/
 npm run test:unit                  # fast, no browser
 npm install --no-save playwright
@@ -499,28 +513,34 @@ Open [`docs/demo.html`](docs/demo.html) in a browser to try every supported patt
 
 This repository already contains the MIT license, contribution and security policies, issue/PR templates, GitHub Actions workflow, demo site and release packaging scripts. No repository has been created or pushed by this project bundle.
 
-### First push
+### Update the existing repository
 
-Create an **empty** repository named `pagefossil` on GitHub (without automatically generating a README/license). In a terminal opened at the extracted project root — the folder containing `README.md` and `package.json` — run the following, replacing `your-github-name` with your actual username. Node.js 18+ and Git are needed for these publishing commands.
+The official repository is [abhishek6966/pagefossil](https://github.com/abhishek6966/pagefossil). Clone it first, then copy the updated project files into the cloned directory (including hidden configuration files, but preserving the clone's `.git` directory). This keeps the existing commit history intact. Node.js 18+ and Git are needed for these commands.
 
 ```bash
-npm run set-repo -- your-github-name
+git clone https://github.com/abhishek6966/pagefossil.git
+cd pagefossil
+# Copy the updated project files here, then run:
 npm run build
 npm run test:unit
-
-git init
+git status
 git add .
-git commit -m "Publish PageFossil v1.3.1"
-git branch -M main
-git remote add origin https://github.com/your-github-name/pagefossil.git
-git push -u origin main
+git commit -m "Update PageFossil to v1.3.1"
+git push origin main
 ```
 
-The `set-repo` command replaces the existing `YOUR_USERNAME` placeholders in project text files. If pushing to an existing repository, use its existing remote and branch instead of adding another `origin`; inspect `git remote -v` first. The documentation animation files must remain in `assets/` so relative image links render on GitHub.
+All official repository URLs are already configured in this bundle. Keep the documentation animation files in `assets/` so relative image links render on GitHub. If you already have a local clone, use it instead of cloning again; pull the latest changes before copying the updated files. Review `git status` before committing and never overwrite `.git`.
 
 ### Enable the public website and bookmarklet
 
-Go to **Settings → Pages → Build and deployment → Deploy from a branch → `main` → `/docs` → Save**. When deployment finishes, your project website will be `https://your-github-name.github.io/pagefossil/` and the demo will be at `/pagefossil/demo.html`. The drag-to-install bookmarklet is available on that site. GitHub Pages is optional for extension installation.
+Go to **Settings → Pages → Build and deployment → Deploy from a branch → `main` → `/docs` → Save**. Do not choose `/ (root)`: the designed site is in `docs/index.html`, not the root README. After the Pages deployment succeeds, open the following links:
+
+- [Official website](https://abhishek6966.github.io/pagefossil/)
+- [Option A bookmarklet installation](https://abhishek6966.github.io/pagefossil/#install)
+- [Full video demo](https://abhishek6966.github.io/pagefossil/#watch)
+- [Interactive demo](https://abhishek6966.github.io/pagefossil/demo.html)
+
+The `docs/.nojekyll` file enables direct static hosting. GitHub Pages is optional for extension installation. If the site still shows the README, check the latest Pages deployment and confirm the source folder before refreshing.
 
 ### Publish an extension release
 

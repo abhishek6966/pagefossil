@@ -12,7 +12,7 @@ Thanks for helping. The most useful contribution is a **report from a real site*
 ## Set up
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/pagefossil.git && cd pagefossil
+git clone https://github.com/abhishek6966/pagefossil.git && cd pagefossil
 npm run build                       # src/*.js -> dist/pagefossil.js (+ extension/ and docs/ copies)
 npm run test:unit
 npm i -D playwright && npx playwright install chromium
