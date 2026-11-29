@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8"><title>Dropdown pagination regression</title>
+<style>
+body{font:16px sans-serif;margin:30px} .field{margin:20px}.listbox{width:320px;height:120px;overflow-y:auto;border:1px solid #888;position:relative;overflow-anchor:none}.row{height:20px;line-height:20px;box-sizing:border-box} [role=status]{height:20px}
+</style>
+<div class="field"><label for="schools">School</label><input id="schools" role="combobox" aria-controls="schools-list" aria-expanded="false"></div>
+<div class="field"><label for="virtual">Discipline</label><input id="virtual" role="combobox" aria-controls="virtual-list" aria-expanded="false"></div>
+<div class="field"><label for="later">Degree</label><input id="later" role="combobox" aria-controls="later-list" aria-expanded="false"></div>
+<script>
+let active, box;
+function close(){if(box)box.remove();if(active)active.setAttribute('aria-expanded','false');active=box=null;}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});
+function open(id,setup){const input=document.getElementById(id);input.addEventListener('click',()=>{if(active===input)return;close();active=input;input.setAttribute('aria-expanded','true');box=document.createElement('div');box.id=id+'-list';box.className='listbox';box.setAttribute('role','listbox');input.parentElement.append(box);setup(box);});}
+function row(label){let n=document.createElement('div');n.className='row';n.setAttribute('role','option');n.textContent=label;return n;}
+// The first batch is short. Wheel overshoot alone initiates delayed requests.
+// One request is unmarked; the next has a loading indicator and exceeds the quiet window.
+open('schools', list=>{
+  let count=0, pending=false;
+  function add(n){for(let i=0;i<n;i++)list.append(row('School '+String(++count).padStart(3,'0')));}
+  add(4);
+  list.addEventListener('wheel',()=>{
+    if(pending||count>=124||list.scrollTop+list.clientHeight<list.scrollHeight-3)return;
+    pending=true;let next=count===4?40:40, slow=count===44;
+    if(slow)list.setAttribute('aria-busy','true');
+    setTimeout(()=>{if(!list.isConnected)return;add(next);list.removeAttribute('aria-busy');pending=false;},slow?2400:1100);
+  });
+});
+// Only a small recycled DOM window exists at any instant. The total height stays fixed.
+open('virtual', list=>{
+  const total=420, spacer=document.createElement('div');spacer.style.height=total*20+'px';list.append(spacer);
+  const windowRows=document.createElement('div');windowRows.style.position='absolute';windowRows.style.left='0';windowRows.style.right='0';list.append(windowRows);
+  function render(){let start=Math.max(0,Math.floor(list.scrollTop/20)-1);windowRows.style.top=start*20+'px';windowRows.replaceChildren();for(let i=start;i<Math.min(total,start+9);i++){const n=row('Discipline '+String(i+1).padStart(3,'0'));n.setAttribute('aria-posinset',i+1);n.setAttribute('aria-setsize',total);windowRows.append(n);}}
+  let timer;list.addEventListener('scroll',()=>{clearTimeout(timer);timer=setTimeout(render,35)});render();
+});
+open('later',list=>{list.setAttribute('aria-busy','true');const status=document.createElement('div');status.setAttribute('role','status');status.textContent='Loading…';list.append(status);setTimeout(()=>{if(list.isConnected){list.replaceChildren(row('Bachelor'),row('Master'),row('Doctorate'));list.removeAttribute('aria-busy');}},1500);});
+</script>

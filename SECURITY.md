@@ -12,6 +12,8 @@ Please use GitHub's **private vulnerability reporting** ("Security" tab, "Report
 - Saved files that include data they should not (for example, password values).
 - The extension requesting or using more access than the `activeTab` and `scripting` permissions allow.
 
+- A way for a page to make PageFossil send a write request, accept a dialog, or click something it was told to skip (see "Safety" in the README for what is known not to be covered).
+
 ## Good to know
 
 - Saved HTML files contain a small replay script and the page's own content, including anything you typed. Treat them as you would any file containing personal data, and use **Redact my answers** before sharing.

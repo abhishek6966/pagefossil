@@ -16,6 +16,12 @@ writeFileSync(join(root, 'dist/pagefossil.js'), code);
 // bookmarklet: the whole script, URL-encoded (works on pages whose CSP blocks loading remote scripts)
 writeFileSync(join(root, 'dist/bookmarklet.txt'), 'javascript:' + encodeURIComponent(code));
 
+// keep the extension's version in step with package.json
+const manifestPath = join(root, 'extension/manifest.json');
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+manifest.version = pkg.version;
+writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+
 // copies for the extension and the GitHub Pages site
 for (const dest of ['extension/pagefossil.js', 'docs/pagefossil.js']) {
   mkdirSync(dirname(join(root, dest)), { recursive: true });

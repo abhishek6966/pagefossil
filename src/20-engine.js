@@ -4,10 +4,12 @@
    * records menus that open by click or hover. One engine per document
    * (the page itself, and each same-origin iframe).
    * ------------------------------------------------------------------ */
-  const OPTION_SEL = '[role="option"], [role="gridcell"], [role="menuitem"], [role="menuitemradio"], .select__option, [class*="option"]:not([class*="options"]), li';
-  const STRICT_OPTION_SEL = '[role="option"], [role="gridcell"], [role="menuitem"], [role="menuitemradio"], .select__option';
-  const LIST_SEL = '[role="listbox"], [role="menu"], [role="grid"], [class*="select__menu"], [class*="-menu"], ul[class*="dropdown"], [class*="dropdown-menu"]';
+  const OPTION_SEL = '[role="option"], [role="gridcell"], [role="menuitem"], [role="menuitemradio"], [role="treeitem"], .select__option, [class*="option"]:not([class*="options"]), li';
+  const STRICT_OPTION_SEL = '[role="option"], [role="gridcell"], [role="menuitem"], [role="menuitemradio"], [role="treeitem"], .select__option';
+  const LIST_SEL = '[role="listbox"], [role="menu"], [role="tree"], [role="grid"], [class*="select__menu"], [class*="-menu"], ul[class*="dropdown"], [class*="dropdown-menu"]';
   const NO_RESULTS = /^(no options?|no results?( found)?|no matches?|loading\W*|searching\W*|type to search)/i;
+  const LOADING = /^(?:loading|searching|fetching)(?:\b|…)/i;
+  const EMPTY_NOTICE = /^(?:no options?|no results?|no matches?|type to search|start typing|enter (?:at least|more))/i;
 
   function createEngine(doc, win, ctx, isMain) {
     const cfg = ctx.cfg;
@@ -50,7 +52,9 @@
     /* ---- what is open right now? ---- */
     const BASE = new Set();   // lists that are visible even when everything is closed (nav bars etc.)
     const visibleLists = () => [...doc.querySelectorAll(LIST_SEL)].filter(visible);
-    const isOpen = () => visibleLists().some(l => !BASE.has(l));
+    const menuStyles = {};
+    const managedMenus = new WeakSet(); // only dropdown surfaces, not persistent navigation/listboxes
+    const isOpen = () => visibleLists().some(l => !BASE.has(l) || managedMenus.has(l));
 
     function ownedLists(t) {
       const found = new Set();
@@ -59,10 +63,68 @@
       if (t.id) ['-listbox', '-menu', '-cx-select__modal'].forEach(s => { const e = doc.getElementById(t.id + s); if (e) found.add(e); });
       return [...found];
     }
+    let stale = new Set();           // lists that were ALREADY open before this dropdown's turn (the page never closed them)
     const currentLists = t => {
       const owned = ownedLists(t).filter(visible);
-      return owned.length ? owned : visibleLists().filter(l => !BASE.has(l));
+      const lists = owned.length ? owned : visibleLists().filter(l => !BASE.has(l) && !stale.has(l));
+      rememberMenus(lists, t);
+      return lists;
     };
+
+    // Remember the original transient menu and its narrowly identified visual shell.
+    // Do not mark arbitrary ancestors, native selects, or permanent navigation lists.
+    const menuShell = e => !!e && /(?:^|\s)(?:[^\s]*__menu(?:-portal)?|css-[^\s]+-menu(?:Portal)?|react-select[^\s]*-menu|select-menu|dropdown-menu|listbox-popup)(?:\s|$)/i.test(typeof e.className === 'string' ? e.className : '');
+    function rememberMenus(lists, t) {
+      const owned = t ? new Set(ownedLists(t)) : new Set();
+      for (const l of lists) {
+        if (!l || l === doc.body || l === doc.documentElement || l.contains(t) || l.closest('select') || isExcluded(l)) continue;
+        if (!owned.has(l) && (BASE.has(l) || !l.querySelector(STRICT_OPTION_SEL) && !menuShell(l) && !l.matches('[role="listbox"],[role="tree"]'))) continue;
+        managedMenus.add(l);
+        const id=t?.getAttribute('data-ddid');
+        if(id && !menuStyles[id] && visible(l)) {
+          const row=l.querySelector(STRICT_OPTION_SEL)||l.querySelector(OPTION_SEL);
+          if(row && visible(row)) {
+            const shell=menuShell(l.parentElement) ? l.parentElement : l;
+            const m=win.getComputedStyle(shell), r=win.getComputedStyle(row), sc=scrollTarget([l]);
+            const props=(style,keys)=>Object.fromEntries(keys.map(k=>[k,style[k]]).filter(([k,v])=>v&&v!=='normal'));
+            menuStyles[id]={menu:props(m,['backgroundColor','color','borderColor','borderStyle','borderWidth','borderRadius','boxShadow','fontFamily','fontSize','fontWeight','lineHeight','direction']),row:props(r,['fontFamily','fontSize','fontWeight','lineHeight','color','paddingTop','paddingBottom','paddingLeft','paddingRight','textAlign']),height:Math.min(600,Math.max(100,parseFloat(win.getComputedStyle(sc||l).maxHeight)||280))};
+          }
+        }
+        for (let p = l.parentElement, i = 0; p && i < 3 && p !== doc.body && p !== doc.documentElement; p = p.parentElement, i++) {
+          if (p.contains(t) || p.querySelector('[data-ddid],input,select,textarea')) break;
+          if (menuShell(p)) managedMenus.add(p);
+          else if (p.children.length !== 1 || !/absolute|fixed/.test(win.getComputedStyle(p).position)) break;
+          else managedMenus.add(p);
+        }
+      }
+    }
+    const isManaged = e => { for (let n=e; n; n=n.parentElement) if (managedMenus.has(n)) return true; return false; };
+    // Prepare a clone-only cleanup plan before any DOM/tree edits (including shadow copying).
+    // Options live in the exported data; original menu DOM must never be replayed as a second popup.
+    function planClosedSnapshot(liveRoot, cloneRoot) {
+      const live = [liveRoot, ...liveRoot.querySelectorAll('*')];
+      const copied = [cloneRoot, ...cloneRoot.querySelectorAll('*')];
+      const triggers = live.filter(e => e.hasAttribute('data-ddid') && e.tagName !== 'SELECT');
+      for (const t of triggers) rememberMenus(ownedLists(t), t);
+      const remove=[], reset=[];
+      for (let i=0;i<live.length;i++) {
+        const a=live[i], b=copied[i]; if(!b)continue;
+        if(a!==liveRoot && managedMenus.has(a)) remove.push(b);
+        if(a.hasAttribute('data-ddid')||a.hasAttribute('data-ddwrap')) reset.push(b);
+      }
+      return () => {
+        for (const e of remove) e.remove();
+        for (const e of reset) {
+          for (const n of [e,...e.querySelectorAll('[aria-expanded],[aria-activedescendant],[class*="menu-is-open"],[class*="is-focused"]')]) {
+            if(n!==e && n.closest('[data-ddwrap]')!==e)continue;
+            if(n.hasAttribute('aria-expanded')||n.matches('[role="combobox"]'))n.setAttribute('aria-expanded','false');
+            n.removeAttribute('aria-activedescendant');
+            if(n.hasAttribute('data-ddid')){n.removeAttribute('aria-controls');n.removeAttribute('aria-owns');}
+            for(const c of [...n.classList])if(/(?:^|--|__)menu-is-open$|(?:^|--|__)is-focused$/i.test(c))n.classList.remove(c);
+          }
+        }
+      };
+    }
 
     // Close whatever is open, escalating until nothing new is visible.
     async function closeAll() {
@@ -88,17 +150,161 @@
       lists.forEach(l => {
         let nodes = [...l.querySelectorAll(STRICT_OPTION_SEL)];
         if (!nodes.length) nodes = [...l.querySelectorAll(OPTION_SEL)];
-        nodes.forEach(n => { const s = txt(n); if (s && !NO_RESULTS.test(s)) out.push(s); });
+        nodes.forEach(n => { const s = optionLabel(n); if (visible(n) && s && !NO_RESULTS.test(s)) out.push(s); });
       });
       return out;
     }
-    const scrollables = lists => {
-      const s = [];
-      lists.forEach(l => [l, ...l.querySelectorAll('*')].forEach(e => {
-        if (e.scrollHeight > e.clientHeight + 4 && /auto|scroll/.test(win.getComputedStyle(e).overflowY)) s.push(e);
-      }));
-      return s;
-    };
+    // The listbox is not always the scroll container: React Select, virtual lists and
+    // portaled menus can put it inside an independently scrolling wrapper.
+    function scrollTarget(lists) {
+      const candidates = new Set();
+      for (const l of lists) {
+        candidates.add(l);
+        // Don't accidentally scroll the page/form itself.
+        for (let p = l.parentElement, i = 0; p && i < 3 && p !== doc.body && p !== doc.documentElement; p = p.parentElement, i++) {
+          if (!p.matches(LIST_SEL) && !/menu|listbox|list[-_]?wrap|scroll|viewport|virtual|popup|dropdown/i.test(p.className || '')) break;
+          candidates.add(p);
+        }
+        for (const e of l.querySelectorAll('*')) {
+          if (e.clientHeight && e.scrollHeight > e.clientHeight + 2) candidates.add(e);
+        }
+      }
+      const ranked = [...candidates].filter(e => e.isConnected && e.clientHeight > 0 && !e.matches(OPTION_SEL)).map(e => {
+        const overflow = win.getComputedStyle(e).overflowY;
+        const scroll = /auto|scroll|overlay/.test(overflow);
+        const range = Math.max(0, e.scrollHeight - e.clientHeight);
+        const options = !!e.querySelector(STRICT_OPTION_SEL) || lists.some(l => e === l || e.contains(l));
+        return { e, score: options ? (scroll ? 100 : overflow === 'hidden' ? 30 : 0) + (range > 2 ? 50 : 0) + (e.matches('[role="listbox"]') ? 5 : 0) : -1 };
+      }).filter(x => x.score >= 0).sort((a, b) => b.score - a.score);
+      return ranked[0]?.e || lists[0] || null;
+    }
+
+    function listLoading(lists) {
+      return lists.some(l => l.getAttribute('aria-busy') === 'true' ||
+        (l.closest('[aria-busy="true"]') !== null) ||
+        [...l.querySelectorAll('[aria-busy="true"], [role="progressbar"], [role="status"], [class*="loading"], [class*="notice"], [class*="spinner"]')]
+          .some(n => visible(n) && (n.getAttribute('aria-busy') === 'true' || n.getAttribute('role') === 'progressbar' || LOADING.test(txt(n)) || /spinner/i.test(n.className || ''))) ||
+        (readOptions([l]).length === 0 && LOADING.test(txt(l))));
+    }
+
+    // Do not rely on scrollHeight alone: virtualizers recycle rows, and paginated
+    // menus may grow several seconds AFTER the bottom is first reached.
+    async function drainList(t, id, visit, listProvider) {
+      const options = new Set(), positions = new Set();
+      let hasHierarchy = false, expected = 0, steps = 0, quietSince = 0, lastProbe = 0, lastProgress = Date.now();
+      let prevSig = '', prevTarget = null, missingSince = 0, reason = 'observed-end';
+      const started = Date.now();
+      const stepDelay = Math.max(60, Number(cfg.scrollSettleMs) || 300);
+      const idleMs = Math.max(500, Number(cfg.scrollIdleMs) || 4000);
+      const probeMs = Math.max(150, Math.min(idleMs / 2, Number(cfg.scrollProbeMs) || 1000));
+      const loadingMs = Math.max(idleMs, Number(cfg.scrollLoadingMs) || 45000);
+      const maxMs = Math.max(idleMs, Number(cfg.scrollMaxMs) || 900000);
+      const maxSteps = Math.max(1, Number(cfg.scrollSteps) || 10000);
+      let bottomProbes = 0, initialized = false, lastCount = 0;
+      const getLists = listProvider || (() => currentLists(byId(id) || t));
+      function collect(lists) {
+        rememberMenus(lists, byId(id) || t);
+        const rows = readOptions(lists);
+        rows.forEach(s => options.add(s));
+        if (!hasHierarchy) hasHierarchy = optionNodes(lists).some(expandable);
+        for (const l of lists) {
+          for (const n of [l, ...l.querySelectorAll('[aria-setsize], [aria-posinset]')]) {
+            const size = Number(n.getAttribute('aria-setsize'));
+            const pos = Number(n.getAttribute('aria-posinset'));
+            if (size > expected) expected = size;
+            if (pos > 0) positions.add(pos);
+          }
+        }
+        return rows;
+      }
+      function moveScroll(sc, top) {
+        if (typeof sc.scrollTo === 'function') sc.scrollTo({ top, behavior: 'instant' });
+        else sc.scrollTop = top;
+      }
+      function probeBottom(sc) {
+        // Some libraries (notably React Select) request another page on a wheel
+        // overshoot, not on a programmatic scrollTop change alone.
+        moveScroll(sc, Math.max(0, sc.scrollHeight - sc.clientHeight));
+        sc.dispatchEvent(new win.Event('scroll', { bubbles: false }));
+        if (win.WheelEvent) sc.dispatchEvent(new win.WheelEvent('wheel', {
+          bubbles: true, cancelable: true, deltaMode: 0, deltaY: Math.max(100, sc.clientHeight), view: win,
+        }));
+      }
+      try {
+        while (true) {
+          ctx.check();
+          const now = Date.now();
+          if (now - started >= maxMs || steps >= maxSteps) { collect(getLists()); reason = 'safety-limit'; break; }
+          const lists = getLists();
+          const sc = scrollTarget(lists);
+          if (!sc) {
+            quietSince = 0; bottomProbes = 0;
+            if (!missingSince) missingSince = now;
+            if (now - missingSince >= idleMs) { reason = 'list-disappeared'; break; }
+            await sleep(probeMs); continue;
+          }
+          missingSince = 0;
+          if (!initialized) {
+            initialized = true;
+            if (sc.scrollTop > 0) {
+              moveScroll(sc, 0); await sleep(stepDelay); continue;
+            }
+          }
+          const rows = collect(lists);
+          if (visit && visit(lists)) return { options: [...options], reason: "target-found", hasHierarchy, expected, positions: positions.size, steps };
+          const busy = listLoading(lists);
+          const top = sc.scrollTop, height = sc.scrollHeight, viewport = sc.clientHeight;
+          const atBottom = top + viewport >= height - 3;
+          const sig = JSON.stringify([rows, height, viewport, Math.round(top), busy]);
+          if (sig !== prevSig || sc !== prevTarget || options.size !== lastCount) {
+            quietSince = 0; bottomProbes = 0; lastProbe = 0; lastProgress = now;
+          }
+          if (options.size !== lastCount && (lastCount === 0 || atBottom || options.size - lastCount >= 100)) {
+            ctx.log('  ' + id + ': ' + options.size + ' options collected' + (atBottom ? ' (checking for more)' : ''));
+          }
+          lastCount = options.size; prevSig = sig; prevTarget = sc;
+          if (busy) {
+            quietSince = 0;
+            if (now - lastProgress >= loadingMs) { reason = 'loading-timeout'; break; }
+            await sleep(Math.min(probeMs, 300)); continue;
+          }
+          if (!atBottom) {
+            quietSince = 0; bottomProbes = 0;
+            // Overlap viewports so rows in a recycled DOM window are never skipped.
+            moveScroll(sc, Math.min(height - viewport, top + Math.max(1, Math.floor(viewport * 0.65))));
+            steps++;
+            await sleep(stepDelay);
+            if (sc.isConnected && sc.scrollTop <= top + 0.5 && sc.scrollHeight === height) {
+              await sleep(stepDelay);
+              if (sc.isConnected && sc.scrollTop <= top + 0.5 && sc.scrollHeight === height) { reason = 'scroll-stalled'; break; }
+            }
+            continue;
+          }
+          if (!quietSince) quietSince = now;
+          if (now - quietSince >= idleMs && bottomProbes >= 3) {
+            if (expected > (positions.size || options.size)) reason = 'reported-count-mismatch';
+            break;
+          }
+          if (!lastProbe || now - lastProbe >= probeMs) {
+            lastProbe = now; bottomProbes++; probeBottom(sc);
+          }
+          await sleep(Math.min(probeMs, 250));
+        }
+      } catch (e) {
+        if (String(e && e.message) === 'cancelled') throw e;
+        reason = 'capture-error';
+      }
+      return { options: [...options], reason, hasHierarchy, expected, positions: positions.size, steps };
+    }
+
+    function noteCapture(id, result, typeahead) {
+      const trigger = byId(id);
+      const label = (trigger && labelFor(doc, trigger)) || id;
+      const incomplete = result.reason !== 'observed-end';
+      captureInfo[id] = { status: incomplete ? 'partial' : typeahead ? 'search-probed' : 'observed-end',
+        reason: result.reason, hasHierarchy: !!result.hasHierarchy, expectedCount: result.expected || undefined, scrollSteps: result.steps };
+      if (incomplete) ctx.warn('Partial dropdown "' + label + '": ' + result.options.length + ' options captured (' + result.reason + ').');
+    }
 
     // Different widgets open in different ways. Try each until a list shows up.
     const STRATEGIES = [
@@ -106,14 +312,17 @@
       t => fullClick(t.closest('[class*="control"]') || t),
       t => key(t, 'keydown', 'ArrowDown', 'ArrowDown', 40),
       t => {
+        const scope = t.closest('[class*="control"]') || t.parentElement;
         const b = (t.id && doc.getElementById(t.id + '-toggle-button')) ||
-                  (t.closest('[class*="control"], div') || doc).querySelector('button, [class*="indicator"]');
+                  (scope && [...scope.querySelectorAll('button, [class*="indicator"], [class*="arrow"], [class*="caret"], [class*="chevron"]')]
+                    .find(x => x !== t && !isExcluded(x) && !looksLikeAction(x)));
         if (b) b.click();
       },
       t => { key(t, 'keydown', 'Enter', 'Enter', 13); key(t, 'keydown', ' ', 'Space', 32); },
     ];
 
     const byId = id => doc.querySelector('[data-ddid="' + id + '"]');
+    const isExcluded = el => (cfg.excludeSelectors || []).some(s => { try { return !!el.closest(s); } catch (e) { return false; } });
 
     const hint = {};                 // which open-method made a list appear for this dropdown
     const finalEmpty = new Set();    // dropdowns that opened but say "Type to search" / "No options"
@@ -122,18 +331,19 @@
       let t = byId(id); if (!t) return { t: null, gone: true };
       await closeAll();                       // the previous dropdown MUST be closed first
       t = byId(id) || t;
+      stale = new Set(visibleLists().filter(l => !BASE.has(l)));   // could not be closed: never attribute these to this dropdown
       t.scrollIntoView({ block: 'center' });
       try { t.focus({ preventScroll: true }); } catch (e) {}
       await sleep(120);
       try { strat(t); } catch (e) {}
       const t0 = Date.now();
       let sawList = false, notice = false;
-      while (Date.now() - t0 < wait) {
+      while (Date.now() - t0 < wait || (Date.now() - t0 < cfg.scrollLoadingMs && listLoading(currentLists(t)))) {
         await sleep(150);
         const ls = currentLists(t);
-        if (ls.length) { sawList = true; notice = ls.some(l => NO_RESULTS.test(txt(l))); }
+        if (ls.length) { sawList = true; notice = ls.some(l => EMPTY_NOTICE.test(txt(l))) && !listLoading(ls); }
         if (readOptions(ls).length) return { t: t };
-        if (notice) break;                    // nothing more will appear until someone types
+        if (notice) break;                    // explicit empty/search prompt, never a loading notice
       }
       return { t: null, sawList: sawList, notice: notice };
     }
@@ -152,27 +362,11 @@
           continue;
         }
 
-        // Read the WHOLE list: step through it so virtualized / lazy lists render every item.
-        const t = r.t;
-        let lists = currentLists(t), opts = [];
-        const grab = () => { lists = currentLists(t); opts = uniqArr(opts.concat(readOptions(lists))); };
-        grab();
-        for (const sc of scrollables(lists)) {
-          sc.scrollTop = 0; await sleep(120); grab();
-          for (let i = 0; i < cfg.scrollSteps; i++) {
-            const before = sc.scrollTop;
-            sc.scrollTop += Math.max(60, sc.clientHeight * 0.8);
-            await sleep(180); grab();
-            const atEnd = sc.scrollTop === before || sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
-            if (atEnd) {
-              const h = sc.scrollHeight; await sleep(400); grab();     // infinite-scroll lists grow here
-              if (sc.scrollHeight <= h) break;
-            }
-          }
-        }
-        grab();
+        hint[id] = idx;
+        const result = await drainList(r.t, id);
+        noteCapture(id, result, false);
         await closeAll();
-        return opts;
+        return result.options;
       }
       await closeAll();
       return [];
@@ -185,35 +379,46 @@
       if (!t || t.tagName !== 'INPUT') return [];
       const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set;
       const fire = v => { setter.call(t, v); t.dispatchEvent(new win.Event('input', { bubbles: true })); };
-      let acc = [];
+      let acc = [], partial = null, steps = 0, hasHierarchy = false;
+      const original = t.value;                 // put back exactly what was there, never leave the field emptied
       await closeAll();
       t.scrollIntoView({ block: 'center' });
       try { t.focus({ preventScroll: true }); } catch (e) {}
       try { fullClick(t); } catch (e) {}
-      for (const ch of (cfg.typeaheadLetters || '').split('')) {
-        fire(ch);
-        const t0 = Date.now();
-        let got = [];
-        while (Date.now() - t0 < Math.min(cfg.openWaitMs, 1500)) {
-          await sleep(150);
-          got = readOptions(currentLists(t));
-          if (got.length) { await sleep(150); got = readOptions(currentLists(t)); break; }
+      try {
+        for (const ch of (cfg.typeaheadLetters || '').split('')) {
+          fire(ch);
+          const t0 = Date.now();
+          let got = [];
+          while (Date.now() - t0 < Math.min(cfg.openWaitMs, 1500)) {
+            await sleep(150);
+            got = readOptions(currentLists(t));
+            if (got.length) { await sleep(150); break; }
+          }
+          if (got.length) {
+            const result = await drainList(t, id);
+            acc = uniqArr(acc.concat(got, result.options)); steps += result.steps; hasHierarchy ||= result.hasHierarchy;
+            if (result.reason !== 'observed-end') partial = result.reason;
+          }
         }
-        acc = uniqArr(acc.concat(got));
+      } finally {
+        try { fire(original); } catch (e) {}
       }
-      fire('');
+      if (acc.length) noteCapture(id, { options: acc, reason: partial || 'observed-end', steps, hasHierarchy }, true);
       await closeAll();
       return acc;
     }
 
     /* ---- state ---- */
     const store = {};
+    const captureInfo = {};
     let ids = [];
     const TOGGLES = [];
 
     /* ============ public: prepare ============ */
     async function prepare() {
       guard();
+      ctx.disposers.push(installGuards(win, ctx));      // log + block writes / dialogs for the whole capture
       if (isMain && cfg.preScroll) {
         const y0 = win.scrollY;
         for (let i = 0, y = 0; i < 80 && y < doc.documentElement.scrollHeight; i++, y += win.innerHeight * 0.8) {
@@ -229,8 +434,8 @@
 
     /* ============ public: captureDropdowns ============ */
     async function captureDropdowns(p0, p1) {
-      const triggers = uniqArr([...doc.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], input[aria-autocomplete]')]
-        .filter(e => e.tagName !== 'SELECT' && !e.closest('[aria-hidden="true"]')));
+      const triggers = uniqArr([...doc.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="tree"], input[aria-autocomplete]')]
+        .filter(e => e.tagName !== 'SELECT' && !e.closest('[aria-hidden="true"]') && !isExcluded(e)));
       ids = [];
       triggers.forEach((t, i) => {
         const id = 'dd' + (i + 1); ids.push(id);
@@ -260,6 +465,134 @@
         }
       }
       await closeAll();
+    }
+
+    // Recapture a single control in its CURRENT dependency context, never reuse stale options.
+    async function captureContext(t, id) {
+      t.setAttribute('data-ddid', id);
+      const ctl = t.closest('[class*="control"]'); if (ctl) ctl.setAttribute('data-ddwrap', id);
+      delete hint[id]; finalEmpty.delete(id); delete captureInfo[id];
+      if (t.disabled || t.getAttribute('aria-disabled') === 'true') return { options: [], status: 'disabled' };
+      let options = await captureOne(id, cfg.openWaitMs, false);
+      if (!options.length && cfg.recursiveSearch && t.tagName === 'INPUT') options = await probeTypeahead(id);
+      return { options, status: captureInfo[id]?.status || 'not-captured', detail: captureInfo[id] || null };
+    }
+    function optionNodes(lists) {
+      return [...new Set(lists.flatMap(l => {
+        let a = [...l.querySelectorAll(STRICT_OPTION_SEL + ', [role="treeitem"]')];
+        if (!a.length) a = [...l.querySelectorAll(OPTION_SEL)];
+        return a.filter(n => visible(n) && !NO_RESULTS.test(optionLabel(n)) && optionLabel(n) && !a.some(o=>o!==n&&o.contains(n)&&expandable(o)));
+      }))];
+    }
+    function optionLabel(n) {
+      const c = n.cloneNode(true);
+      c.querySelectorAll('[role="group"], [role="listbox"], [role="menu"], [role="tree"], [role="option"], [role="treeitem"]').forEach(x => x.remove());
+      return (n.getAttribute('aria-label') || c.textContent || '').trim();
+    }
+    const expandable = n => /^(true|menu|listbox|tree|grid)$/.test(n.getAttribute('aria-haspopup') || '') || n.hasAttribute('aria-expanded') || !!n.querySelector('[role="group"], [role="menu"], [role="listbox"]');
+    function allowedOption(n) { return !n.disabled && n.getAttribute('aria-disabled') !== 'true' && !isExcluded(n) && !n.closest('a[href], button[type="submit"], button[type="reset"]'); }
+    async function openContext(t, id) {
+      const order = hint[id] === undefined ? STRATEGIES : [STRATEGIES[hint[id]], ...STRATEGIES.filter((_, i) => i !== hint[id])];
+      for (const strat of order) {
+        const r = await openWith(id, strat, cfg.openWaitMs);
+        if (r.t || r.sawList) return byId(id) || t;
+      }
+      return null;
+    }
+    function setSearch(t, value) {
+      const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set;
+      setter.call(t, value); t.dispatchEvent(new win.Event('input', { bubbles: true }));
+    }
+    // Exact label search across a virtualized list, with optional type-ahead fallback.
+    async function findOption(t, id, label, provider) {
+      let match = null, ambiguous = false;
+      await drainList(t, id, ls => {
+        const candidates = optionNodes(ls).filter(n => optionLabel(n) === label);
+        if (candidates.length > 1) { ambiguous = true; return true; }
+        match = candidates[0] || null; return !!match;
+      }, provider);
+      if (ambiguous) return null;
+      if (!match && !provider && t.tagName === 'INPUT') {
+        setSearch(t, label); await sleep(Math.max(cfg.openWaitMs, 500));
+        await drainList(t, id, ls => { const a = optionNodes(ls).filter(n => optionLabel(n) === label); if (a.length > 1) { ambiguous = true; return true; } match = a[0] || null; return !!match; });
+      }
+      return !ambiguous && match && allowedOption(match) ? match : null;
+    }
+    async function enterSubmenu(t, id, n, parentProvider) {
+      const before = new Set(visibleLists());
+      const parent = parentProvider ? parentProvider() : currentLists(t);
+      const original = optionNodes(parent).map(optionLabel).join('\u0000');
+      // A true submenu may open on hover rather than click. Prefer hover first.
+      hoverOn(n); await sleep(Math.min(300, cfg.recursiveSettleMs));
+      const provider = () => {
+        const fresh = visibleLists().filter(l => !before.has(l));
+        if (fresh.length) return fresh.filter(l => !fresh.some(o => o !== l && l.contains(o)));
+        const nested = [...n.querySelectorAll('[role="group"], [role="listbox"], [role="menu"], [role="tree"]')].filter(visible);
+        if (nested.length) return nested;
+        const cur = currentLists(byId(id) || t);
+        return cur.length && optionNodes(cur).map(optionLabel).join('\u0000') !== original ? cur : [];
+      };
+      if (!provider().length) { fullClick(n); await sleep(cfg.recursiveSettleMs); }
+      return provider;
+    }
+    async function followMenuPath(t, id, path, pickLeaf) {
+      t = await openContext(t, id); if (!t) return null;
+      let provider;
+      for (let i = 0; i < path.length; i++) {
+        const n = await findOption(t, id, path[i], provider);
+        if (!n) { await closeAll(); return null; }
+        if (i === path.length - 1 && pickLeaf) { fullClick(n); await closeAll(); return true; }
+        if (!expandable(n)) { await closeAll(); return null; }
+        provider = await enterSubmenu(t, id, n, provider);
+      }
+      return { t, provider };
+    }
+    async function captureHierarchy(t, id) {
+      const trees = [], todo = [[]]; let count = 0, partial = false;
+      while (todo.length) {
+        ctx.check();
+        const path = todo.shift();
+        if (++count > cfg.recursiveMaxMenuBranches || path.length > cfg.recursiveMaxDepth) { partial = true; break; }
+        const open = await followMenuPath(t, id, path, false);
+        if (!open) { partial = true; continue; }
+        const entries = new Map();
+        // Avoid a second full scroll for flat dropdowns: only drill menus with explicit hierarchy hints.
+        if (!path.length && !captureInfo[id]?.hasHierarchy && t.getAttribute('aria-haspopup')!=='tree' && !optionNodes(currentLists(open.t)).some(expandable) && !currentLists(open.t).some(l => l.querySelector('[role="treeitem"], [aria-haspopup], [aria-expanded]'))) {
+          await closeAll(); return null;
+        }
+        const r = await drainList(open.t, id, lists => {
+          for (const n of optionNodes(lists)) {
+            const label = optionLabel(n); if (!label) continue;
+            entries.set(label, { label, expandable: expandable(n), disabled: !allowedOption(n) });
+          }
+          return false;
+        }, open.provider);
+        if (r.reason !== 'observed-end') partial = true;
+        if (!entries.size) partial = true;
+        for (const item of entries.values()) if (item.expandable && !item.disabled) todo.push([...path, item.label]);
+        trees.push({ path, options: [...entries.values()] });
+        await closeAll();
+      }
+      return { nodes: trees, status: partial ? 'partial' : 'observed-end' };
+    }
+    async function selectContext(t, id, path) { return !!(await followMenuPath(t, id, path, true)); }
+    function selectedContext(t) {
+      const ctl = t.closest('[class*="control"]') || t.parentElement;
+      const sv = ctl && ctl.querySelector('[class*="single-value"], [class*="singleValue"], [data-selected-value]');
+      if (sv && visible(sv)) return txt(sv);
+      if (t.tagName === 'INPUT') return t.value || '';
+      return txt(t);
+    }
+    function clearControl(t) {
+      const ctl = t.closest('[class*="control"]') || t.parentElement;
+      return ctl && [...ctl.querySelectorAll('[aria-label], [class*="clear-indicator"], [class*="clearIndicator"], [class*="clearValue"]')].find(n => n !== t && visible(n) && !isExcluded(n) && (/^clear( (selection|value|all))?$/i.test(n.getAttribute('aria-label') || '') || /clear[-_]?indicator|clearValue/i.test(String(n.className))));
+    }
+    async function clearContext(t) {
+      const clear = clearControl(t);
+      if (clear) fullClick(clear);
+      else if (t.tagName === 'INPUT') { setSearch(t, ''); key(t, 'keydown', 'Backspace', 'Backspace', 8); }
+      await closeAll(); await sleep(cfg.recursiveSettleMs);
+      return selectedContext(t) === '';
     }
 
     /* ============ public: recordToggles ============ */
@@ -301,15 +634,30 @@
       const noise = new Set(idle.changes.map(c => eid(c.el) + '|' + c.attr));
       const idleAdded = new Set(idle.added.map(a => a.node));
 
-      const sel = [
-        '[data-toggle="dropdown"]', '[data-bs-toggle="dropdown"]',
-        '[class*="dropdown"] > *:first-child', '[class*="lang"] > *:first-child', '[class*="locale"] > *:first-child',
-        '[aria-expanded]:not([role="combobox"])',
-      ].concat(cfg.extraTriggers || []).join(',');
-      const cands = uniqArr([...doc.querySelectorAll(sel)])
-        .filter(e => visible(e) && !e.disabled && !e.hasAttribute('data-ddid') &&
-                     !e.closest('[data-ddwrap], [role="listbox"], [role="combobox"], select'))
-        .slice(0, cfg.maxToggles);
+      // 1) Things that SAY they are menus (ARIA / Bootstrap attributes, or selectors you add yourself).
+      // 2) Guesses from class names (".lang", ".dropdown"). Guesses whose label sounds like an action are skipped.
+      const strongSel = ['[data-toggle="dropdown"]', '[data-bs-toggle="dropdown"]', '[aria-expanded]:not([role="combobox"])',
+        '[aria-haspopup="menu"]', '[aria-haspopup="true"]'].concat(cfg.extraTriggers || []).join(',');
+      const weakSel = '[class*="dropdown"] > *:first-child, [class*="lang"] > *:first-child, [class*="locale"] > *:first-child';
+      const usable = e => visible(e) && !e.disabled && !e.hasAttribute('data-ddid') && !isExcluded(e) &&
+                          !e.closest('[data-ddwrap], [role="listbox"], [role="combobox"], select') && !isManaged(e);
+      const strong = uniqArr([...doc.querySelectorAll(strongSel)]).filter(usable);
+      const strongSet = new Set(strong);
+      const weak = uniqArr([...doc.querySelectorAll(weakSel)]).filter(e => usable(e) && !strongSet.has(e));
+      let list = strong.map(el => ({ el: el, weak: false, risky: false, label: candidateLabel(el) }))
+        .concat(weak.map(el => ({ el: el, weak: true, risky: looksLikeAction(el), label: candidateLabel(el) })));
+      list.forEach(c => { if (!c.label) c.label = '<' + c.el.tagName.toLowerCase() + (c.el.className && typeof c.el.className === 'string' ? '.' + c.el.className.split(/\s+/)[0] : '') + '>'; });
+
+      let chosen = list.filter(c => !c.risky);
+      const skipped = list.length - chosen.length;
+      if (isMain && cfg.reviewCandidates && ctx.hooks && typeof ctx.hooks.review === 'function' && list.length) {
+        const keep = new Set(await ctx.hooks.review(list.map((c, i) => ({ id: i, label: c.label, weak: c.weak, risky: c.risky }))));
+        ctx.check();
+        chosen = list.filter((c, i) => keep.has(i));
+      } else if (skipped) {
+        ctx.log('Skipped ' + skipped + ' button(s) that look like actions: ' + list.filter(c => c.risky).map(c => '"' + c.label + '"').join(', '));
+      }
+      const cands = chosen.map(c => c.el).slice(0, cfg.maxToggles);
       ctx.log('Checking ' + cands.length + ' possible menu(s) / toggle(s)');
 
       let k = 0;
@@ -321,8 +669,8 @@
           await closeAll();
           trig.scrollIntoView({ block: 'center' }); await sleep(80);
           const s = summarize(await observe(async () => pair[1](), 500));
-          const changes = s.changes.filter(c => !noise.has(eid(c.el) + '|' + c.attr));
-          const added = s.added.filter(a => !idleAdded.has(a.node));
+          const changes = s.changes.filter(c => !isManaged(c.el) && !c.el.closest('[data-ddwrap],[data-ddid]') && !noise.has(eid(c.el) + '|' + c.attr));
+          const added = s.added.filter(a => !isManaged(a.node) && ![...a.node.querySelectorAll(LIST_SEL)].some(isManaged) && !isManaged(a.parent) && !a.parent.closest('[data-ddwrap],[data-ddid]') && !idleAdded.has(a.node));
           if (changes.length || added.length) { rec = { mode: pair[0], changes: changes, added: added }; break; }
         }
         if (!rec) continue;
@@ -354,6 +702,7 @@
       doc.querySelectorAll('[data-ddid]').forEach(e => e.removeAttribute('data-ddid'));
       doc.querySelectorAll('[data-ddwrap]').forEach(e => e.removeAttribute('data-ddwrap'));
       doc.querySelectorAll('[data-ddm]').forEach(e => e.removeAttribute('data-ddm'));
+      doc.querySelectorAll('[data-pf-key], [data-pf-scope]').forEach(e => { e.removeAttribute('data-pf-key'); e.removeAttribute('data-pf-scope'); });
     }
 
     return {
@@ -361,9 +710,15 @@
       captureDropdowns: captureDropdowns,
       recordToggles: recordToggles,
       untag: untag,
+      planClosedSnapshot,
+      menuStyles,
+      captureContext, captureHierarchy, selectContext, selectedContext, clearContext, clearControl, closeAll,
+      mergeInitial(id,options,info) { store[id]=options; if(info)captureInfo[id]=info; if(!ids.includes(id))ids.push(id); },
       dispose: unguard,
       get optsMap() { const o = {}; Object.keys(store).forEach(k => { if (store[k] && store[k].length) o[k] = store[k]; }); return o; },
+      get captureInfo() { return captureInfo; },
       get allIds() { return ids; },
       get toggles() { return TOGGLES; },
+      hierarchy: {}, recursive: null,
     };
   }

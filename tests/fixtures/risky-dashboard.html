@@ -1,0 +1,39 @@
+<!doctype html><title>Case 00012345 (risk fixture)</title>
+<body style="font:15px system-ui;padding:24px">
+<h1>Case 00012345</h1>
+
+<!-- 1. split button inside a ".dropdown" wrapper: the FIRST child is a real action -->
+<div class="dropdown" id="split"><button id="close" type="button">Close case</button><button id="caret" type="button">&#9662;</button></div>
+
+<!-- 2. disclosure button that sends telemetry when opened -->
+<p><button id="actions" aria-expanded="false" aria-controls="am" type="button">Actions</button></p>
+<ul id="am" hidden><li>Clone</li><li>Merge</li></ul>
+
+<!-- 3. status listbox that lazy-loads its options from an API (a legitimate READ) -->
+<p>Status <button id="status" aria-haspopup="listbox" aria-expanded="false" type="button">Open</button></p>
+<ul id="sl" role="listbox" hidden></ul>
+
+<!-- 4. lookup combobox that saves on blur (inline-edit style) -->
+<p>Account <input id="acct" role="combobox" aria-autocomplete="list" aria-controls="al" value="Acme Corp" autocomplete="off"></p>
+<ul id="al" role="listbox" hidden></ul>
+
+<!-- 5. lookup that shows NOTHING until you type, holds a value, saves on blur -->
+<p>City <input id="lookup" role="combobox" aria-autocomplete="list" aria-controls="ll" value="Berlin" autocomplete="off"></p>
+<ul id="ll" role="listbox" hidden></ul>
+
+<script>
+const api = (m, u, b) => fetch(u, { method: m, body: b ? JSON.stringify(b) : undefined });
+window.__closeClicked = false;
+document.getElementById('close').onclick = () => { window.__closeClicked = true; if (confirm('Close this case? This cannot be undone.')) api('POST', '/api/close'); };
+document.getElementById('actions').onclick = e => { api('POST', '/api/telemetry'); const m = document.getElementById('am'); m.hidden = !m.hidden; e.target.setAttribute('aria-expanded', !m.hidden); };
+document.getElementById('status').onclick = async () => { const l = document.getElementById('sl'); if (!l.hidden) { l.hidden = true; return; } const r = await (await api('GET', '/api/statuses')).json(); l.innerHTML = r.map(s => '<li role="option">' + s + '</li>').join(''); l.hidden = false; };
+function combo(id, listId, openOnClick) {
+  const i = document.getElementById(id), l = document.getElementById(listId);
+  const fill = async () => { const r = await (await api('GET', '/api/search?q=' + encodeURIComponent(i.value))).json(); l.innerHTML = r.map(s => '<li role="option">' + s + '</li>').join(''); l.hidden = !r.length; };
+  if (openOnClick) i.addEventListener('click', fill);
+  i.addEventListener('input', fill);
+  i.addEventListener('blur', () => api('PATCH', '/api/save-field', { [id]: i.value }));      // autosave on blur
+}
+combo('acct', 'al', true);
+combo('lookup', 'll', false);
+</script>

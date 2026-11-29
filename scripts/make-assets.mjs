@@ -31,6 +31,12 @@ const browser = await chromium.launch();
   await page.waitForTimeout(9000);
   await page.screenshot({ path: out('shot-running.png'), clip });
 
+  // the review step: you tick which menus may be clicked
+  await page.waitForSelector('#view-review:visible', { timeout: 120000 });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: out('shot-review.png'), clip });
+  await page.click('#review-go');
+
   await page.waitForSelector('#dl:visible', { timeout: 120000 });
   await page.waitForTimeout(500);
   await page.screenshot({ path: out('shot-done.png'), clip });
@@ -161,7 +167,7 @@ await render('social-preview.png', 1280, 640, `
 </div>`);
 
 copyFileSync(out('banner.png'), join(root, 'docs/assets/banner.png'));
-for (const f of ['shot-panel.png', 'shot-running.png', 'shot-done.png', 'shot-saved-dropdown.png', 'shot-plain-dropdown.png', 'how-it-works.png', 'before-after.png', 'social-preview.png']) {
+for (const f of ['shot-panel.png', 'shot-running.png', 'shot-review.png', 'shot-done.png', 'shot-saved-dropdown.png', 'shot-plain-dropdown.png', 'how-it-works.png', 'before-after.png', 'social-preview.png']) {
   copyFileSync(out(f), join(root, 'docs/assets', f));
 }
 await browser.close();

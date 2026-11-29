@@ -92,7 +92,7 @@
 
 <header class="top"><div class="wrap">
   <a class="brand" href="#top"><svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2a55f5"/><path d="M16 16a1.5 1.5 0 0 1 3 0a3.5 3.5 0 0 1-7 0a5.5 5.5 0 0 1 11 0a7.5 7.5 0 0 1-15 0" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="23.2" cy="9.2" r="1.7" fill="#f5b93a"/></svg>PageFossil</a>
-  <nav><a href="#how">How it works</a><a href="#features">Features</a><a href="#install">Install</a><a href="#faq">FAQ</a><a class="gh" href="https://github.com/abhishek6966/pagefossil">GitHub</a></nav>
+  <nav><a href="#how">How it works</a><a href="#features">Features</a><a href="#install">Install</a><a href="#faq">FAQ</a><a class="gh" href="https://github.com/YOUR_USERNAME/pagefossil">GitHub</a></nav>
 </div></header>
 
 <main id="top">
@@ -136,7 +136,7 @@
     <div><dt>Shadow DOM, iframes, canvas</dt><dd>Open shadow roots are kept, same-origin iframes are captured inside the file, canvas charts become images.</dd></div>
     <div><dt>Fonts and images embedded</dt><dd>Uses the image the browser actually picked and embeds fonts, so the file looks right with no network.</dd></div>
     <div><dt>Every field, as data</dt><dd>Label, type, required flag, section and the full option list for each field, as JSON and CSV. Good for audits and for filling forms later.</dd></div>
-    <div><dt>Private by design</dt><dd>Runs entirely in your browser. Passwords are never copied and a one-click option redacts everything you typed.</dd></div>
+    <div><dt>Careful while it clicks</dt><dd>Blocks write requests and dialogs from the page, skips buttons that look like actions, and lets you review the menus first. Runs in your browser; passwords are never copied.</dd></div>
   </dl>
 </div></section>
 
@@ -164,7 +164,7 @@
     </div>
     <div role="tabpanel" id="p4" aria-labelledby="t4" hidden>
       <p style="margin-top:0">Capture one page or a whole list of URLs, headless, from a terminal.</p>
-      <pre><button class="copy" type="button" data-copy>Copy</button><code>git clone https://github.com/abhishek6966/pagefossil.git
+      <pre><button class="copy" type="button" data-copy>Copy</button><code>git clone https://github.com/YOUR_USERNAME/pagefossil.git
 cd pagefossil
 npm i -D playwright &amp;&amp; npx playwright install chromium
 node cli/pagefossil-cli.mjs https://example.com/apply --zip --out saved</code></pre>
@@ -193,22 +193,23 @@ node cli/pagefossil-cli.mjs https://example.com/apply --zip --out saved</code></
       <li><strong>Cross-origin iframes</strong> cannot be read by any page script. PageFossil warns you; run it inside that frame to capture it.</li>
       <li><strong>Dependent dropdowns</strong> (State after Country) show only the options for the value currently selected.</li>
       <li><strong>Server-side search</strong> lists are only partly captured, and only with the type-ahead option on.</li>
+      <li><strong>It clicks things.</strong> Writes and dialogs are blocked, but POST is allowed by default because many apps read with POST. Use strict mode and a sandbox account on dashboards.</li>
       <li><strong>Behaviour is replayed, not reproduced.</strong> The saved page does not run the site's own code, so validation and submit do nothing.</li>
     </ul>
   </div>
   <div id="faq">
     <h2>FAQ</h2>
-    <details><summary>Does anything get uploaded?</summary><p>No. Everything is built inside your browser tab, and the only network requests are to download the page's own fonts and images so they can be embedded.</p></details>
-    <details><summary>Is it okay to use on any site?</summary><p>Use it on pages you are allowed to keep a copy of, and respect each site's terms. PageFossil does not log in, bypass paywalls or submit anything.</p></details>
+    <details><summary>Does anything get uploaded?</summary><p>PageFossil itself uploads nothing. Everything is built inside your browser tab, and it only fetches the page's own fonts and images to embed them. The page you click can make its own requests, so PageFossil blocks writes and shows you what it saw.</p></details>
+    <details><summary>Is it safe to use on a dashboard?</summary><p>Be careful. PageFossil does not log in or bypass paywalls and never submits a form on purpose, but it does click, and the page's own code runs when it does. It blocks write requests and dialogs, skips buttons that look like actions and lets you review what it will click, but POST requests are allowed by default. On business apps use a sandbox account, keep the review step on and read the <a href="https://github.com/YOUR_USERNAME/pagefossil#safety-what-pagefossil-clicks-and-what-it-blocks">Safety section</a>. Only keep copies of pages you are allowed to keep, and respect each site's terms.</p></details>
     <details><summary>Why did a dropdown come back empty?</summary><p>It was disabled, depended on another field, or loads as you type. The panel names each one. Turn on type-ahead probing, or choose the parent value first and run again.</p></details>
-    <details><summary>Where is the source?</summary><p>On <a href="https://github.com/abhishek6966/pagefossil">GitHub</a>, MIT licensed. Issues and pull requests are welcome.</p></details>
+    <details><summary>Where is the source?</summary><p>On <a href="https://github.com/YOUR_USERNAME/pagefossil">GitHub</a>, MIT licensed. Issues and pull requests are welcome.</p></details>
   </div>
 </div></section>
 </main>
 
 <footer><div class="wrap">
   <span>PageFossil &middot; MIT License</span>
-  <span><a href="https://github.com/abhishek6966/pagefossil">Source</a> &middot; <a href="demo.html">Demo page</a> &middot; <a href="https://github.com/abhishek6966/pagefossil/issues">Report a problem</a></span>
+  <span><a href="https://github.com/YOUR_USERNAME/pagefossil">Source</a> &middot; <a href="demo.html">Demo page</a> &middot; <a href="https://github.com/YOUR_USERNAME/pagefossil/issues">Report a problem</a></span>
 </div></footer>
 
 <script>

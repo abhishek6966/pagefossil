@@ -47,6 +47,13 @@
     '.btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}',
     '.ok{color:#17784c;font-weight:600;margin:0 0 10px}',
     '.pill{all:unset;cursor:pointer;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #c9d3dd;border-radius:99px;padding:6px 14px 6px 6px;box-shadow:0 8px 24px rgba(14,27,44,.3);font:600 13px/1 system-ui,sans-serif;color:#0e1b2c}',
+    '#review-list{list-style:none;margin:0 0 12px;padding:6px 10px;background:#fff;border:1px solid #c9d3dd;border-radius:8px;max-height:196px;overflow:auto}',
+    '#review-list label{display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer;font-size:12.5px}',
+    '#review-list input{margin:0;accent-color:#2a55f5}',
+    '#review-list em{margin-left:auto;font-style:normal;font-size:11px;color:#8a5a00;background:#fff1d4;border-radius:99px;padding:1px 8px;white-space:nowrap}',
+    '#review-list em.soft{color:#4a5b70;background:#e9eef3}',
+    '.act{margin:0 0 12px;padding:8px 10px;border-radius:8px;background:#e8f0fe;border:1px solid #bfd0fb;color:#1b3a9a;font-size:12px}',
+    '.act ul{margin:5px 0 0;padding-left:16px;font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#23408f;word-break:break-all}',
     '@media (prefers-reduced-motion:reduce){.bar i{transition:none}}',
   ].join('');
 
@@ -65,12 +72,18 @@
           '<label><input type="checkbox" id="o-iframes"> Include iframes</label>' +
           '<label><input type="checkbox" id="o-images"> Embed images</label>' +
           '<label><input type="checkbox" id="o-fonts"> Embed fonts</label>' +
+          '<label title="Explore selections and conditional fields; potentially slow. Read-only network guard for selection changes."><input type="checkbox" id="o-recursive"> Deep form exploration</label>' +
+          '<label title="Explore combinations of independent choices as well; may grow exponentially."><input type="checkbox" id="o-combinations"> Explore combinations (very slow)</label>' +
+          '<label title="Allow page POST requests during deep exploration (may write data). Only enable on trusted forms."><input type="checkbox" id="o-branchpost"> Allow POST in deep mode</label>' +
           '<label title="Types a-z into empty type-ahead dropdowns. Slow."><input type="checkbox" id="o-typeahead"> Probe type-ahead (slow)</label>' +
           '<label title="Do not copy what you typed into the form"><input type="checkbox" id="o-redact"> Redact my answers</label>' +
+          '<label title="Before clicking, you tick which menus PageFossil may open"><input type="checkbox" id="o-review"> Review menus first</label>' +
+          '<label title="Answer confirm / alert / prompt with no and stop pop-up windows while clicking"><input type="checkbox" id="o-dialogs"> Block dialogs</label>' +
         '</div>' +
         '<label class="row">Output <select id="o-output"><option value="zip">ZIP: page + JSON + CSV</option><option value="html">Single HTML file</option></select></label>' +
+        '<label class="row" title="The page\'s own code runs when PageFossil clicks. This limits what it can send.">While clicking <select id="o-net"><option value="writes">Block write requests</option><option value="strict">Read-only (allow only GET)</option><option value="off">Allow everything</option></select></label>' +
         '<button class="primary" id="go">Capture this page</button>' +
-        '<p class="hint">Nothing leaves your browser. The file is built on this device.</p>' +
+        '<p class="hint">PageFossil uploads nothing; the file is built on this device. While it clicks, the page\'s own code still runs, so it blocks write requests and dialogs (settings above).</p>' +
       '</section>' +
 
       '<section id="view-run" hidden>' +
@@ -80,10 +93,18 @@
         '<button class="sec" id="cancel" style="width:100%">Cancel</button>' +
       '</section>' +
 
+      '<section id="view-review" hidden>' +
+        '<p class="lead"><b>Which menus may PageFossil click?</b> It clicks each ticked item to see what opens. Untick anything that could change data.</p>' +
+        '<ul id="review-list"></ul>' +
+        '<button class="primary" id="review-go">Click the ticked menus</button>' +
+        '<div class="btns"><button class="sec" id="review-skip">Skip menu recording</button><button class="sec" id="review-cancel">Cancel</button></div>' +
+      '</section>' +
+
       '<section id="view-done" hidden>' +
         '<p class="ok" id="doneline">Captured.</p>' +
         '<div class="stats" id="stats"></div>' +
         '<div class="warn" id="warns" hidden></div>' +
+        '<div class="act" id="activity"></div>' +
         '<button class="primary" id="dl">Download</button>' +
         '<div class="btns">' +
           '<button class="sec" id="dl-html">HTML only</button>' +
@@ -120,18 +141,26 @@
     $('o-iframes').checked = !!base.includeIframes;
     $('o-images').checked = !!base.inlineImages;
     $('o-fonts').checked = !!base.inlineFonts;
+    $('o-recursive').checked = root.PAGEFOSSIL_CONFIG?.recursiveForms !== false;
+    $('o-combinations').checked = !!base.recursiveCombinations;
+    $('o-branchpost').checked = !!base.recursiveAllowPost;
     $('o-typeahead').checked = !!base.typeaheadProbe;
     $('o-redact').checked = !!base.redactValues;
     $('o-output').value = base.output === 'html' ? 'html' : 'zip';
+    $('o-dialogs').checked = base.blockDialogs !== false;
+    $('o-net').value = ['writes', 'strict', 'off'].indexOf(base.guardNetwork) > -1 ? base.guardNetwork : 'writes';
+    $('o-review').checked = (root.PAGEFOSSIL_CONFIG && 'reviewCandidates' in root.PAGEFOSSIL_CONFIG) ? !!root.PAGEFOSSIL_CONFIG.reviewCandidates : true;   // on by default in the panel
 
     const readOpts = () => ({
       recordToggles: $('o-menus').checked, includeIframes: $('o-iframes').checked,
       inlineImages: $('o-images').checked, inlineFonts: $('o-fonts').checked,
+      recursiveForms: $('o-recursive').checked, recursiveCombinations: $('o-combinations').checked, recursiveAllowPost: $('o-branchpost').checked,
       typeaheadProbe: $('o-typeahead').checked, redactValues: $('o-redact').checked,
       output: $('o-output').value,
+      guardNetwork: $('o-net').value, blockDialogs: $('o-dialogs').checked, reviewCandidates: $('o-review').checked,
     });
 
-    const views = ['idle', 'run', 'done', 'err'];
+    const views = ['idle', 'run', 'review', 'done', 'err'];
     const view = name => views.forEach(v => { $('view-' + v).hidden = v !== name; });
     const setBar = f => { $('bar').style.width = Math.round(f * 100) + '%'; };
     const addLog = m => {
@@ -142,6 +171,38 @@
     };
 
     let lastResult = null, lastCfg = null, busy = false;
+
+    // Called by the engine with the menus it would click; resolves with the ids you left ticked.
+    const review = items => new Promise(resolve => {
+      const ul = $('review-list'); ul.innerHTML = '';
+      items.forEach(it => {
+        const li = document.createElement('li'), lab = document.createElement('label'), cb = document.createElement('input'), name = document.createElement('span');
+        cb.type = 'checkbox'; cb.checked = !it.risky; cb.dataset.id = it.id; name.textContent = it.label;
+        lab.appendChild(cb); lab.appendChild(name);
+        if (it.risky || it.weak) { const tag = document.createElement('em'); if (!it.risky) tag.className = 'soft'; tag.textContent = it.risky ? 'looks like an action' : 'guessed menu'; lab.appendChild(tag); }
+        li.appendChild(lab); ul.appendChild(li);
+      });
+      const finish = ids => { view('run'); resolve(ids); };
+      $('review-go').onclick = () => finish([].slice.call(ul.querySelectorAll('input:checked')).map(c => +c.dataset.id));
+      $('review-skip').onclick = () => finish([]);
+      $('review-cancel').onclick = () => { cancel(); finish([]); };
+      view('review');
+    });
+
+    function showActivity(a) {
+      const box = $('activity'); box.innerHTML = '';
+      const h = document.createElement('b'); h.textContent = 'Activity while PageFossil clicked'; box.appendChild(h);
+      const p = document.createElement('div');
+      if (!a.total && !a.dialogs.length) p.textContent = 'The page made no requests and opened no dialogs.';
+      else p.textContent = 'The page made ' + a.total + ' request(s): ' + a.reads + ' read(s)' + (a.writesAllowed ? ', ' + a.writesAllowed + ' write(s) let through' : '') +
+        (a.blocked ? ', ' + a.blocked + ' blocked' : '') + (a.dialogs.length ? '. ' + a.dialogs.length + ' dialog(s) stopped' : '') + '.';
+      box.appendChild(p);
+      const rows = [];
+      a.blockedRequests.slice(0, 3).forEach(r => rows.push('blocked  ' + r.request + (r.times > 1 ? ' x' + r.times : '')));
+      a.allowedWrites.slice(0, 3).forEach(r => rows.push('allowed  ' + r.request + (r.times > 1 ? ' x' + r.times : '')));
+      a.dialogs.slice(0, 2).forEach(d => rows.push('stopped  ' + d.type + ': ' + d.message));
+      if (rows.length) { const ul = document.createElement('ul'); rows.forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); }); box.appendChild(ul); }
+    }
 
     function showDone(res, cfg) {
       const s = res.stats;
@@ -162,6 +223,7 @@
         if (res.warnings.length > 5) { const li = document.createElement('li'); li.textContent = '+ ' + (res.warnings.length - 5) + ' more in the browser console'; ul.appendChild(li); }
         w.appendChild(ul);
       } else { w.hidden = true; }
+      showActivity(res.activity);
       $('dl').textContent = cfg.output === 'html' ? 'Download page (.html)' : 'Download bundle (.zip)';
       view('done');
     }
@@ -171,7 +233,7 @@
       busy = true; lastCfg = readOpts();
       $('log').innerHTML = ''; setBar(0); $('phase').textContent = 'Starting\u2026'; view('run');
       try {
-        const res = await run(lastCfg, { log: addLog, progress: (f, l) => { setBar(f); if (l) $('phase').textContent = l; } });
+        const res = await run(lastCfg, { review: review, log: addLog, progress: (f, l) => { setBar(f); if (l) $('phase').textContent = l; } });
         lastResult = res; showDone(res, lastCfg);
         if (lastCfg.autoDownload !== false && base.autoDownload !== false) { try { saveResult(res, lastCfg.output); } catch (e) {} }
       } catch (e) {

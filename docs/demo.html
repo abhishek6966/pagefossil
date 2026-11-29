@@ -73,6 +73,7 @@
 
 <header class="site">
   <div class="logo">Acme<i>Careers</i></div>
+  <div class="dropdown" id="split"><button type="button" id="close-app">Close application</button></div>
   <div class="dropdown" id="help">
     <button type="button" aria-expanded="false" aria-controls="help-panel" id="help-btn">Help</button>
     <div class="dropdown-panel" id="help-panel"><a href="#faq">Application FAQ</a><a href="#contact">Contact recruiting</a><a href="#privacy">Privacy notice</a></div>
@@ -237,6 +238,12 @@
       var p = document.getElementById(b.getAttribute('aria-controls')), open = b.getAttribute('aria-expanded') === 'true';
       b.setAttribute('aria-expanded', String(!open)); p.hidden = open;
     });
+  });
+
+  /* ---------- a button that DOES something: PageFossil must never click it for you ---------- */
+  document.getElementById('close-app').addEventListener('click', function () {
+    window.__closed = true;
+    if (confirm('Close your application? This cannot be undone.')) alert('Application closed (demo)');
   });
 
   /* ---------- popup ---------- */

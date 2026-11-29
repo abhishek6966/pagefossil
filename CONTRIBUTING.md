@@ -7,11 +7,12 @@ Thanks for helping. The most useful contribution is a **report from a real site*
 - **Plain JavaScript, no runtime dependencies.** The tool must stay one self-contained script that can be pasted into a console or a bookmark.
 - **Be honest about what is verified.** If a behaviour is not covered by a test, do not claim it in the README.
 - **Privacy first.** No analytics, no network requests other than fetching the page's own assets for embedding.
+- **Clicking must stay safe.** Any new click or typing behaviour has to keep `tests/fixtures/risky-dashboard.html` passing: no write request, dialog or changed value may escape the guards. Add a case to that fixture when you add a new way of clicking.
 
 ## Set up
 
 ```bash
-git clone https://github.com/abhishek6966/pagefossil.git && cd pagefossil
+git clone https://github.com/YOUR_USERNAME/pagefossil.git && cd pagefossil
 npm run build                       # src/*.js -> dist/pagefossil.js (+ extension/ and docs/ copies)
 npm run test:unit
 npm i -D playwright && npx playwright install chromium

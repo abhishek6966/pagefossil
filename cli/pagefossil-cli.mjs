@@ -28,10 +28,17 @@ Options
   --auth <file>        Playwright storage-state JSON (a logged-in session)
   --viewport <WxH>     Browser size (default: 1366x900)
   --headed             Show the browser window
+  --network <mode>     While clicking: writes (default: blocks PUT/PATCH/DELETE + beacons), strict (allow only GET), off (log only)
+  --read-only          Same as --network strict
+  --allow-dialogs      Let the page's confirm/alert/prompt/window.open through (default: blocked)
+  --exclude <selector> Never click this element or anything inside it (repeatable)
   --no-menus           Do not record click/hover menus
   --no-images          Do not embed images
   --no-fonts           Do not embed fonts
   --no-iframes         Do not capture iframes
+  --recursive          Explore conditional and nested form options (read-only selection guard)
+  --combinations       Also explore independent choice combinations (bounded, slow)
+  --recursive-post     Allow POST during recursive selection (trusted forms only)
   --typeahead          Probe type-ahead dropdowns by typing a-z (slow)
   --redact             Do not copy anything typed into the form
   --version            Print version
@@ -54,10 +61,17 @@ function parse(argv) {
     else if (a === '--auth') o.auth = next();
     else if (a === '--viewport') o.viewport = next();
     else if (a === '--headed') o.headed = true;
+    else if (a === '--network') o.cfg.guardNetwork = next();
+    else if (a === '--read-only') o.cfg.guardNetwork = 'strict';
+    else if (a === '--allow-dialogs') o.cfg.blockDialogs = false;
+    else if (a === '--exclude') (o.cfg.excludeSelectors = o.cfg.excludeSelectors || []).push(next());
     else if (a === '--no-menus') o.cfg.recordToggles = false;
     else if (a === '--no-images') o.cfg.inlineImages = false;
     else if (a === '--no-fonts') o.cfg.inlineFonts = false;
     else if (a === '--no-iframes') o.cfg.includeIframes = false;
+    else if (a === '--recursive') o.cfg.recursiveForms = true;
+    else if (a === '--combinations') { o.cfg.recursiveForms = true; o.cfg.recursiveCombinations = true; }
+    else if (a === '--recursive-post') o.cfg.recursiveAllowPost = true;
     else if (a === '--typeahead') o.cfg.typeaheadProbe = true;
     else if (a === '--redact') o.cfg.redactValues = true;
     else if (a.startsWith('-')) { console.error('Unknown option: ' + a); process.exit(2); }
@@ -114,7 +128,7 @@ async function main() {
       const result = await page.evaluate(async cfg => {
         const r = await window.PageFossil.run(Object.assign({ consoleLog: false }, cfg));
         window.__pfLast = r;
-        return { html: r.html, schema: r.schema, csv: r.csv, dropdowns: r.dropdowns, baseName: r.baseName, stats: r.stats, warnings: r.warnings };
+        return { html: r.html, schema: r.schema, csv: r.csv, dropdowns: r.dropdowns, baseName: r.baseName, stats: r.stats, warnings: r.warnings, activity: r.activity };
       }, o.cfg);
       const zipB64 = o.zip ? await page.evaluate(() => window.PageFossil.zipBase64(window.__pfLast)) : null;
 
@@ -124,9 +138,14 @@ async function main() {
       writeFileSync(join(dir, 'form-fields.json'), JSON.stringify(result.schema, null, 2));
       writeFileSync(join(dir, 'form-fields.csv'), result.csv);
       writeFileSync(join(dir, 'dropdowns.json'), JSON.stringify(result.dropdowns, null, 2));
+      if(result.schema.recursive?.length) writeFileSync(join(dir,'form-dependencies.json'),JSON.stringify(result.schema.recursive,null,2));
       if (zipB64) writeFileSync(dir + '.zip', Buffer.from(zipB64, 'base64'));
       const s = result.stats;
       console.log(`  saved ${dir}  (${s.dropdowns - s.dropdownsEmpty}/${s.dropdowns} dropdowns, ${s.options} options, ${s.fields} fields, ${s.toggles} menus, ${Math.round(result.html.length / 1024)} KB)`);
+      const a = result.activity;
+      console.log(`  page activity while clicking: ${a.reads} read(s), ${a.writesAllowed} write(s) let through, ${a.blocked} blocked, ${a.dialogs.length} dialog(s) stopped  [network: ${a.network}]`);
+      a.blockedRequests.slice(0, 5).forEach(r => console.log('    blocked ' + r.request));
+      a.allowedWrites.slice(0, 5).forEach(r => console.log('    let through ' + r.request));
       result.warnings.slice(0, 5).forEach(w => console.log('  ! ' + w));
     } catch (e) {
       failures++;

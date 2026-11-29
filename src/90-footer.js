@@ -12,7 +12,7 @@
     toZip: toZip,
     zipBase64: zipBase64,
     save: saveResult,
-    util: { makeZip: makeZip, crc32: crc32, toCsv: toCsv, fieldsToCsv: fieldsToCsv },
+    util: { makeZip: makeZip, crc32: crc32, toCsv: toCsv, fieldsToCsv: fieldsToCsv, looksLikeAction: looksLikeAction },
   };
 
   // Opens the control panel. Set window.__PAGEFOSSIL_NO_UI = true before loading to use the API only.

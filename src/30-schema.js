@@ -66,7 +66,7 @@
     return '';
   }
 
-  function extractSchema(doc, optsMap, frameName, redact) {
+  function extractSchema(doc, optsMap, frameName, redact, captureInfo) {
     const fields = [];
     const seenGroup = new Set();
     const els = [...new Set([...doc.querySelectorAll('input, select, textarea, [role="combobox"], [data-ddid]')])];
@@ -100,6 +100,7 @@
         f.label = labelFor(doc, el); if (hasStar(labelRaw(doc, el))) f.required = true;
         f.options = (optsMap[el.getAttribute('data-ddid')] || []).slice();
         f.optionsCaptured = f.options.length > 0;
+        f.optionCapture = (captureInfo || {})[el.getAttribute('data-ddid')] || { status: 'not-captured' };
       } else if (type === 'radio' || type === 'checkbox') {
         const nm = el.getAttribute('name');
         const gkey = nm ? type + ':' + nm : null;
@@ -131,11 +132,11 @@
     return fields;
   }
 
-  const SCHEMA_COLS = ['index', 'frame', 'section', 'label', 'type', 'required', 'name', 'id', 'placeholder', 'optionCount', 'options'];
+  const SCHEMA_COLS = ['index', 'frame', 'section', 'label', 'type', 'required', 'name', 'id', 'placeholder', 'optionCount', 'options', 'conditions'];
   function fieldsToCsv(fields) {
     const rows = fields.map(f => ({
       index: f.index, frame: f.frame, section: f.section, label: f.label, type: f.type, required: f.required ? 'yes' : 'no',
-      name: f.name, id: f.id, placeholder: f.placeholder, optionCount: f.options.length, options: f.options.join(' | '),
+      name: f.name, id: f.id, placeholder: f.placeholder, optionCount: f.options.length, options: f.options.join(' | '), conditions: f.conditions ? f.conditions.map(c=>(c.label||c.key)+' = '+c.value).join(' > ') : '',
     }));
     return toCsv(rows, SCHEMA_COLS);
   }

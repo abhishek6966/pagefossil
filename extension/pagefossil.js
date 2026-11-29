@@ -1,7 +1,7 @@
 /*!
- * PageFossil v1.0.0
+ * PageFossil v1.3.1
  * Save any web page, including every dropdown's full option list, as one offline HTML file.
- * MIT License. https://github.com/abhishek6966/pagefossil
+ * MIT License. https://github.com/YOUR_USERNAME/pagefossil
  */
 (function () {
   'use strict';
@@ -14,7 +14,7 @@
     return;
   }
 
-  const VERSION = '1.0.0';
+  const VERSION = '1.3.1';
 
   /* ------------------------------------------------------------------ *
    * Defaults. Every option can be overridden from the panel, from
@@ -26,11 +26,31 @@
     inlineCssImages: false,   // also embed CSS background images (bigger files)
     maxAssetBytes: 3e6,       // skip single assets larger than this
     openWaitMs: 1200,         // how long to wait for a dropdown list to appear
-    scrollSteps: 60,          // max scroll passes through a long list
+    scrollSteps: 10000,       // safety ceiling, not a normal stopping condition
+    scrollSettleMs: 300,      // let virtualized rows render after each overlapping scroll
+    scrollIdleMs: 4000,       // quiet time at the bottom before declaring an observed end
+    scrollProbeMs: 1000,      // re-trigger bottom loading while waiting
+    scrollLoadingMs: 45000,   // maximum wait without progress while a loading indicator is active
+    scrollMaxMs: 900000,      // per-list safety ceiling (15 minutes)
     preScroll: true,          // scroll the page once so lazy content loads
     recordToggles: true,      // record click / hover menus that are not ARIA dropdowns
     maxToggles: 60,           // how many such candidates to test
     extraTriggers: [],        // extra CSS selectors for menus the script misses
+    excludeSelectors: [],     // never click these (or anything inside them)
+    guardNetwork: 'writes',   // while clicking: 'writes' blocks PUT/PATCH/DELETE + beacons, 'strict' blocks every non-GET, 'off' only logs
+    blockDialogs: true,       // answer confirm()/alert()/prompt() with "no" and stop window.open() while clicking
+    reviewCandidates: false,  // the panel asks you to tick the menus to click (always on in the panel unless configured)
+    recursiveForms: false,    // enabled by default in the extension panel; opt in via API/CLI
+    recursiveCombinations: false, // exhaustive cross-product is expensive; default explores dependency paths
+    recursiveSearch: true,    // probe empty type-ahead menus in each dependency context
+    recursiveAllowPost: false, // branch exploration blocks non-read requests unless explicitly enabled
+    recursiveMaxBranches: 2000,
+    recursiveMaxMenuBranches: 1000,
+    recursiveMaxDepth: 16,
+    recursiveMaxMs: 1800000,   // total safety budget (30 minutes)
+    recursiveMaxBytes: 40000000, // graph storage budget
+    recursiveSettleMs: 1800,
+    recursiveLoadingMs: 45000,
     typeaheadProbe: false,    // type a..z into empty type-ahead dropdowns (slow)
     typeaheadLetters: 'abcdefghijklmnopqrstuvwxyz',
     includeIframes: true,     // snapshot same-origin iframes too
@@ -57,6 +77,19 @@
   const visible = el => !!(el && (el.offsetWidth || el.offsetHeight || (el.getClientRects && el.getClientRects().length)));
   const fixUrls = (css, base) => css.replace(/url\((['"]?)(?!data:|https?:|#|blob:)([^'")]+)\1\)/g, (m, q, u) => 'url("' + abs(u, base) + '")');
 
+  // Buttons whose label sounds like they DO something (save, delete, close, run...) are never clicked to "see what opens".
+  const ACTION_RE = /\b(delet|remov|clos|cancel|submit|sav|send|confirm|approv|reject|archiv|merg|resolv|apply|pay|purchas|buy|order|checkout|sign ?out|log ?out|unsubscrib|publish|post|reset|clear|discard|revok|deactivat|disabl|terminat|transfer|accept|declin|escalat|invit|upload|restart|deploy|execut|run|sync|refresh|retry|stop|start)/i;
+  function candidateLabel(el) {
+    if (!el || !el.getAttribute) return '';
+    return String(el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  }
+  function looksLikeAction(el) {
+    if (!el || !el.getAttribute) return false;
+    const type = String(el.getAttribute('type') || '').toLowerCase();
+    if (type === 'submit' || type === 'reset') return true;
+    return ACTION_RE.test(candidateLabel(el));
+  }
+
   function profileConfig() {
     try { for (const p of PROFILES) if (p.match.test(root.location.hostname)) return p.config; } catch (e) {}
     return {};
@@ -78,7 +111,9 @@
       cfg, hooks, cancelled: false, disposers: [], cache: new Map(),
       stats: { dropdowns: 0, dropdownsEmpty: 0, options: 0, toggles: 0, fields: 0, images: 0, imagesInlined: 0,
                fonts: 0, iframes: 0, iframesSkipped: 0, shadowRoots: 0, canvases: 0 },
-      warnings: [], fields: [], pageUrl: '',
+      warnings: [], fields: [], recursive: [], pageUrl: '',
+      activity: { requests: [], dialogs: [] },          // what the PAGE did while we were clicking
+      nativeFetch: (root.fetch || (() => Promise.reject(new Error('no fetch')))).bind(root),   // kept before any guard is installed
     };
     ctx.log = m => {
       try { hooks.log && hooks.log(m); } catch (e) {}
@@ -93,7 +128,7 @@
       if (ctx.cache.has(url)) return ctx.cache.get(url);
       const p = (async () => {
         try {
-          const r = await fetch(url);
+          const r = await ctx.nativeFetch(url);
           if (!r.ok) return null;
           const b = await r.blob();
           if (b.size > cfg.maxAssetBytes) return null;
@@ -183,10 +218,12 @@
    * records menus that open by click or hover. One engine per document
    * (the page itself, and each same-origin iframe).
    * ------------------------------------------------------------------ */
-  const OPTION_SEL = '[role="option"], [role="gridcell"], [role="menuitem"], [role="menuitemradio"], .select__option, [class*="option"]:not([class*="options"]), li';
-  const STRICT_OPTION_SEL = '[role="option"], [role="gridcell"], [role="menuitem"], [role="menuitemradio"], .select__option';
-  const LIST_SEL = '[role="listbox"], [role="menu"], [role="grid"], [class*="select__menu"], [class*="-menu"], ul[class*="dropdown"], [class*="dropdown-menu"]';
+  const OPTION_SEL = '[role="option"], [role="gridcell"], [role="menuitem"], [role="menuitemradio"], [role="treeitem"], .select__option, [class*="option"]:not([class*="options"]), li';
+  const STRICT_OPTION_SEL = '[role="option"], [role="gridcell"], [role="menuitem"], [role="menuitemradio"], [role="treeitem"], .select__option';
+  const LIST_SEL = '[role="listbox"], [role="menu"], [role="tree"], [role="grid"], [class*="select__menu"], [class*="-menu"], ul[class*="dropdown"], [class*="dropdown-menu"]';
   const NO_RESULTS = /^(no options?|no results?( found)?|no matches?|loading\W*|searching\W*|type to search)/i;
+  const LOADING = /^(?:loading|searching|fetching)(?:\b|…)/i;
+  const EMPTY_NOTICE = /^(?:no options?|no results?|no matches?|type to search|start typing|enter (?:at least|more))/i;
 
   function createEngine(doc, win, ctx, isMain) {
     const cfg = ctx.cfg;
@@ -229,7 +266,9 @@
     /* ---- what is open right now? ---- */
     const BASE = new Set();   // lists that are visible even when everything is closed (nav bars etc.)
     const visibleLists = () => [...doc.querySelectorAll(LIST_SEL)].filter(visible);
-    const isOpen = () => visibleLists().some(l => !BASE.has(l));
+    const menuStyles = {};
+    const managedMenus = new WeakSet(); // only dropdown surfaces, not persistent navigation/listboxes
+    const isOpen = () => visibleLists().some(l => !BASE.has(l) || managedMenus.has(l));
 
     function ownedLists(t) {
       const found = new Set();
@@ -238,10 +277,68 @@
       if (t.id) ['-listbox', '-menu', '-cx-select__modal'].forEach(s => { const e = doc.getElementById(t.id + s); if (e) found.add(e); });
       return [...found];
     }
+    let stale = new Set();           // lists that were ALREADY open before this dropdown's turn (the page never closed them)
     const currentLists = t => {
       const owned = ownedLists(t).filter(visible);
-      return owned.length ? owned : visibleLists().filter(l => !BASE.has(l));
+      const lists = owned.length ? owned : visibleLists().filter(l => !BASE.has(l) && !stale.has(l));
+      rememberMenus(lists, t);
+      return lists;
     };
+
+    // Remember the original transient menu and its narrowly identified visual shell.
+    // Do not mark arbitrary ancestors, native selects, or permanent navigation lists.
+    const menuShell = e => !!e && /(?:^|\s)(?:[^\s]*__menu(?:-portal)?|css-[^\s]+-menu(?:Portal)?|react-select[^\s]*-menu|select-menu|dropdown-menu|listbox-popup)(?:\s|$)/i.test(typeof e.className === 'string' ? e.className : '');
+    function rememberMenus(lists, t) {
+      const owned = t ? new Set(ownedLists(t)) : new Set();
+      for (const l of lists) {
+        if (!l || l === doc.body || l === doc.documentElement || l.contains(t) || l.closest('select') || isExcluded(l)) continue;
+        if (!owned.has(l) && (BASE.has(l) || !l.querySelector(STRICT_OPTION_SEL) && !menuShell(l) && !l.matches('[role="listbox"],[role="tree"]'))) continue;
+        managedMenus.add(l);
+        const id=t?.getAttribute('data-ddid');
+        if(id && !menuStyles[id] && visible(l)) {
+          const row=l.querySelector(STRICT_OPTION_SEL)||l.querySelector(OPTION_SEL);
+          if(row && visible(row)) {
+            const shell=menuShell(l.parentElement) ? l.parentElement : l;
+            const m=win.getComputedStyle(shell), r=win.getComputedStyle(row), sc=scrollTarget([l]);
+            const props=(style,keys)=>Object.fromEntries(keys.map(k=>[k,style[k]]).filter(([k,v])=>v&&v!=='normal'));
+            menuStyles[id]={menu:props(m,['backgroundColor','color','borderColor','borderStyle','borderWidth','borderRadius','boxShadow','fontFamily','fontSize','fontWeight','lineHeight','direction']),row:props(r,['fontFamily','fontSize','fontWeight','lineHeight','color','paddingTop','paddingBottom','paddingLeft','paddingRight','textAlign']),height:Math.min(600,Math.max(100,parseFloat(win.getComputedStyle(sc||l).maxHeight)||280))};
+          }
+        }
+        for (let p = l.parentElement, i = 0; p && i < 3 && p !== doc.body && p !== doc.documentElement; p = p.parentElement, i++) {
+          if (p.contains(t) || p.querySelector('[data-ddid],input,select,textarea')) break;
+          if (menuShell(p)) managedMenus.add(p);
+          else if (p.children.length !== 1 || !/absolute|fixed/.test(win.getComputedStyle(p).position)) break;
+          else managedMenus.add(p);
+        }
+      }
+    }
+    const isManaged = e => { for (let n=e; n; n=n.parentElement) if (managedMenus.has(n)) return true; return false; };
+    // Prepare a clone-only cleanup plan before any DOM/tree edits (including shadow copying).
+    // Options live in the exported data; original menu DOM must never be replayed as a second popup.
+    function planClosedSnapshot(liveRoot, cloneRoot) {
+      const live = [liveRoot, ...liveRoot.querySelectorAll('*')];
+      const copied = [cloneRoot, ...cloneRoot.querySelectorAll('*')];
+      const triggers = live.filter(e => e.hasAttribute('data-ddid') && e.tagName !== 'SELECT');
+      for (const t of triggers) rememberMenus(ownedLists(t), t);
+      const remove=[], reset=[];
+      for (let i=0;i<live.length;i++) {
+        const a=live[i], b=copied[i]; if(!b)continue;
+        if(a!==liveRoot && managedMenus.has(a)) remove.push(b);
+        if(a.hasAttribute('data-ddid')||a.hasAttribute('data-ddwrap')) reset.push(b);
+      }
+      return () => {
+        for (const e of remove) e.remove();
+        for (const e of reset) {
+          for (const n of [e,...e.querySelectorAll('[aria-expanded],[aria-activedescendant],[class*="menu-is-open"],[class*="is-focused"]')]) {
+            if(n!==e && n.closest('[data-ddwrap]')!==e)continue;
+            if(n.hasAttribute('aria-expanded')||n.matches('[role="combobox"]'))n.setAttribute('aria-expanded','false');
+            n.removeAttribute('aria-activedescendant');
+            if(n.hasAttribute('data-ddid')){n.removeAttribute('aria-controls');n.removeAttribute('aria-owns');}
+            for(const c of [...n.classList])if(/(?:^|--|__)menu-is-open$|(?:^|--|__)is-focused$/i.test(c))n.classList.remove(c);
+          }
+        }
+      };
+    }
 
     // Close whatever is open, escalating until nothing new is visible.
     async function closeAll() {
@@ -267,17 +364,161 @@
       lists.forEach(l => {
         let nodes = [...l.querySelectorAll(STRICT_OPTION_SEL)];
         if (!nodes.length) nodes = [...l.querySelectorAll(OPTION_SEL)];
-        nodes.forEach(n => { const s = txt(n); if (s && !NO_RESULTS.test(s)) out.push(s); });
+        nodes.forEach(n => { const s = optionLabel(n); if (visible(n) && s && !NO_RESULTS.test(s)) out.push(s); });
       });
       return out;
     }
-    const scrollables = lists => {
-      const s = [];
-      lists.forEach(l => [l, ...l.querySelectorAll('*')].forEach(e => {
-        if (e.scrollHeight > e.clientHeight + 4 && /auto|scroll/.test(win.getComputedStyle(e).overflowY)) s.push(e);
-      }));
-      return s;
-    };
+    // The listbox is not always the scroll container: React Select, virtual lists and
+    // portaled menus can put it inside an independently scrolling wrapper.
+    function scrollTarget(lists) {
+      const candidates = new Set();
+      for (const l of lists) {
+        candidates.add(l);
+        // Don't accidentally scroll the page/form itself.
+        for (let p = l.parentElement, i = 0; p && i < 3 && p !== doc.body && p !== doc.documentElement; p = p.parentElement, i++) {
+          if (!p.matches(LIST_SEL) && !/menu|listbox|list[-_]?wrap|scroll|viewport|virtual|popup|dropdown/i.test(p.className || '')) break;
+          candidates.add(p);
+        }
+        for (const e of l.querySelectorAll('*')) {
+          if (e.clientHeight && e.scrollHeight > e.clientHeight + 2) candidates.add(e);
+        }
+      }
+      const ranked = [...candidates].filter(e => e.isConnected && e.clientHeight > 0 && !e.matches(OPTION_SEL)).map(e => {
+        const overflow = win.getComputedStyle(e).overflowY;
+        const scroll = /auto|scroll|overlay/.test(overflow);
+        const range = Math.max(0, e.scrollHeight - e.clientHeight);
+        const options = !!e.querySelector(STRICT_OPTION_SEL) || lists.some(l => e === l || e.contains(l));
+        return { e, score: options ? (scroll ? 100 : overflow === 'hidden' ? 30 : 0) + (range > 2 ? 50 : 0) + (e.matches('[role="listbox"]') ? 5 : 0) : -1 };
+      }).filter(x => x.score >= 0).sort((a, b) => b.score - a.score);
+      return ranked[0]?.e || lists[0] || null;
+    }
+
+    function listLoading(lists) {
+      return lists.some(l => l.getAttribute('aria-busy') === 'true' ||
+        (l.closest('[aria-busy="true"]') !== null) ||
+        [...l.querySelectorAll('[aria-busy="true"], [role="progressbar"], [role="status"], [class*="loading"], [class*="notice"], [class*="spinner"]')]
+          .some(n => visible(n) && (n.getAttribute('aria-busy') === 'true' || n.getAttribute('role') === 'progressbar' || LOADING.test(txt(n)) || /spinner/i.test(n.className || ''))) ||
+        (readOptions([l]).length === 0 && LOADING.test(txt(l))));
+    }
+
+    // Do not rely on scrollHeight alone: virtualizers recycle rows, and paginated
+    // menus may grow several seconds AFTER the bottom is first reached.
+    async function drainList(t, id, visit, listProvider) {
+      const options = new Set(), positions = new Set();
+      let hasHierarchy = false, expected = 0, steps = 0, quietSince = 0, lastProbe = 0, lastProgress = Date.now();
+      let prevSig = '', prevTarget = null, missingSince = 0, reason = 'observed-end';
+      const started = Date.now();
+      const stepDelay = Math.max(60, Number(cfg.scrollSettleMs) || 300);
+      const idleMs = Math.max(500, Number(cfg.scrollIdleMs) || 4000);
+      const probeMs = Math.max(150, Math.min(idleMs / 2, Number(cfg.scrollProbeMs) || 1000));
+      const loadingMs = Math.max(idleMs, Number(cfg.scrollLoadingMs) || 45000);
+      const maxMs = Math.max(idleMs, Number(cfg.scrollMaxMs) || 900000);
+      const maxSteps = Math.max(1, Number(cfg.scrollSteps) || 10000);
+      let bottomProbes = 0, initialized = false, lastCount = 0;
+      const getLists = listProvider || (() => currentLists(byId(id) || t));
+      function collect(lists) {
+        rememberMenus(lists, byId(id) || t);
+        const rows = readOptions(lists);
+        rows.forEach(s => options.add(s));
+        if (!hasHierarchy) hasHierarchy = optionNodes(lists).some(expandable);
+        for (const l of lists) {
+          for (const n of [l, ...l.querySelectorAll('[aria-setsize], [aria-posinset]')]) {
+            const size = Number(n.getAttribute('aria-setsize'));
+            const pos = Number(n.getAttribute('aria-posinset'));
+            if (size > expected) expected = size;
+            if (pos > 0) positions.add(pos);
+          }
+        }
+        return rows;
+      }
+      function moveScroll(sc, top) {
+        if (typeof sc.scrollTo === 'function') sc.scrollTo({ top, behavior: 'instant' });
+        else sc.scrollTop = top;
+      }
+      function probeBottom(sc) {
+        // Some libraries (notably React Select) request another page on a wheel
+        // overshoot, not on a programmatic scrollTop change alone.
+        moveScroll(sc, Math.max(0, sc.scrollHeight - sc.clientHeight));
+        sc.dispatchEvent(new win.Event('scroll', { bubbles: false }));
+        if (win.WheelEvent) sc.dispatchEvent(new win.WheelEvent('wheel', {
+          bubbles: true, cancelable: true, deltaMode: 0, deltaY: Math.max(100, sc.clientHeight), view: win,
+        }));
+      }
+      try {
+        while (true) {
+          ctx.check();
+          const now = Date.now();
+          if (now - started >= maxMs || steps >= maxSteps) { collect(getLists()); reason = 'safety-limit'; break; }
+          const lists = getLists();
+          const sc = scrollTarget(lists);
+          if (!sc) {
+            quietSince = 0; bottomProbes = 0;
+            if (!missingSince) missingSince = now;
+            if (now - missingSince >= idleMs) { reason = 'list-disappeared'; break; }
+            await sleep(probeMs); continue;
+          }
+          missingSince = 0;
+          if (!initialized) {
+            initialized = true;
+            if (sc.scrollTop > 0) {
+              moveScroll(sc, 0); await sleep(stepDelay); continue;
+            }
+          }
+          const rows = collect(lists);
+          if (visit && visit(lists)) return { options: [...options], reason: "target-found", hasHierarchy, expected, positions: positions.size, steps };
+          const busy = listLoading(lists);
+          const top = sc.scrollTop, height = sc.scrollHeight, viewport = sc.clientHeight;
+          const atBottom = top + viewport >= height - 3;
+          const sig = JSON.stringify([rows, height, viewport, Math.round(top), busy]);
+          if (sig !== prevSig || sc !== prevTarget || options.size !== lastCount) {
+            quietSince = 0; bottomProbes = 0; lastProbe = 0; lastProgress = now;
+          }
+          if (options.size !== lastCount && (lastCount === 0 || atBottom || options.size - lastCount >= 100)) {
+            ctx.log('  ' + id + ': ' + options.size + ' options collected' + (atBottom ? ' (checking for more)' : ''));
+          }
+          lastCount = options.size; prevSig = sig; prevTarget = sc;
+          if (busy) {
+            quietSince = 0;
+            if (now - lastProgress >= loadingMs) { reason = 'loading-timeout'; break; }
+            await sleep(Math.min(probeMs, 300)); continue;
+          }
+          if (!atBottom) {
+            quietSince = 0; bottomProbes = 0;
+            // Overlap viewports so rows in a recycled DOM window are never skipped.
+            moveScroll(sc, Math.min(height - viewport, top + Math.max(1, Math.floor(viewport * 0.65))));
+            steps++;
+            await sleep(stepDelay);
+            if (sc.isConnected && sc.scrollTop <= top + 0.5 && sc.scrollHeight === height) {
+              await sleep(stepDelay);
+              if (sc.isConnected && sc.scrollTop <= top + 0.5 && sc.scrollHeight === height) { reason = 'scroll-stalled'; break; }
+            }
+            continue;
+          }
+          if (!quietSince) quietSince = now;
+          if (now - quietSince >= idleMs && bottomProbes >= 3) {
+            if (expected > (positions.size || options.size)) reason = 'reported-count-mismatch';
+            break;
+          }
+          if (!lastProbe || now - lastProbe >= probeMs) {
+            lastProbe = now; bottomProbes++; probeBottom(sc);
+          }
+          await sleep(Math.min(probeMs, 250));
+        }
+      } catch (e) {
+        if (String(e && e.message) === 'cancelled') throw e;
+        reason = 'capture-error';
+      }
+      return { options: [...options], reason, hasHierarchy, expected, positions: positions.size, steps };
+    }
+
+    function noteCapture(id, result, typeahead) {
+      const trigger = byId(id);
+      const label = (trigger && labelFor(doc, trigger)) || id;
+      const incomplete = result.reason !== 'observed-end';
+      captureInfo[id] = { status: incomplete ? 'partial' : typeahead ? 'search-probed' : 'observed-end',
+        reason: result.reason, hasHierarchy: !!result.hasHierarchy, expectedCount: result.expected || undefined, scrollSteps: result.steps };
+      if (incomplete) ctx.warn('Partial dropdown "' + label + '": ' + result.options.length + ' options captured (' + result.reason + ').');
+    }
 
     // Different widgets open in different ways. Try each until a list shows up.
     const STRATEGIES = [
@@ -285,14 +526,17 @@
       t => fullClick(t.closest('[class*="control"]') || t),
       t => key(t, 'keydown', 'ArrowDown', 'ArrowDown', 40),
       t => {
+        const scope = t.closest('[class*="control"]') || t.parentElement;
         const b = (t.id && doc.getElementById(t.id + '-toggle-button')) ||
-                  (t.closest('[class*="control"], div') || doc).querySelector('button, [class*="indicator"]');
+                  (scope && [...scope.querySelectorAll('button, [class*="indicator"], [class*="arrow"], [class*="caret"], [class*="chevron"]')]
+                    .find(x => x !== t && !isExcluded(x) && !looksLikeAction(x)));
         if (b) b.click();
       },
       t => { key(t, 'keydown', 'Enter', 'Enter', 13); key(t, 'keydown', ' ', 'Space', 32); },
     ];
 
     const byId = id => doc.querySelector('[data-ddid="' + id + '"]');
+    const isExcluded = el => (cfg.excludeSelectors || []).some(s => { try { return !!el.closest(s); } catch (e) { return false; } });
 
     const hint = {};                 // which open-method made a list appear for this dropdown
     const finalEmpty = new Set();    // dropdowns that opened but say "Type to search" / "No options"
@@ -301,18 +545,19 @@
       let t = byId(id); if (!t) return { t: null, gone: true };
       await closeAll();                       // the previous dropdown MUST be closed first
       t = byId(id) || t;
+      stale = new Set(visibleLists().filter(l => !BASE.has(l)));   // could not be closed: never attribute these to this dropdown
       t.scrollIntoView({ block: 'center' });
       try { t.focus({ preventScroll: true }); } catch (e) {}
       await sleep(120);
       try { strat(t); } catch (e) {}
       const t0 = Date.now();
       let sawList = false, notice = false;
-      while (Date.now() - t0 < wait) {
+      while (Date.now() - t0 < wait || (Date.now() - t0 < cfg.scrollLoadingMs && listLoading(currentLists(t)))) {
         await sleep(150);
         const ls = currentLists(t);
-        if (ls.length) { sawList = true; notice = ls.some(l => NO_RESULTS.test(txt(l))); }
+        if (ls.length) { sawList = true; notice = ls.some(l => EMPTY_NOTICE.test(txt(l))) && !listLoading(ls); }
         if (readOptions(ls).length) return { t: t };
-        if (notice) break;                    // nothing more will appear until someone types
+        if (notice) break;                    // explicit empty/search prompt, never a loading notice
       }
       return { t: null, sawList: sawList, notice: notice };
     }
@@ -331,27 +576,11 @@
           continue;
         }
 
-        // Read the WHOLE list: step through it so virtualized / lazy lists render every item.
-        const t = r.t;
-        let lists = currentLists(t), opts = [];
-        const grab = () => { lists = currentLists(t); opts = uniqArr(opts.concat(readOptions(lists))); };
-        grab();
-        for (const sc of scrollables(lists)) {
-          sc.scrollTop = 0; await sleep(120); grab();
-          for (let i = 0; i < cfg.scrollSteps; i++) {
-            const before = sc.scrollTop;
-            sc.scrollTop += Math.max(60, sc.clientHeight * 0.8);
-            await sleep(180); grab();
-            const atEnd = sc.scrollTop === before || sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
-            if (atEnd) {
-              const h = sc.scrollHeight; await sleep(400); grab();     // infinite-scroll lists grow here
-              if (sc.scrollHeight <= h) break;
-            }
-          }
-        }
-        grab();
+        hint[id] = idx;
+        const result = await drainList(r.t, id);
+        noteCapture(id, result, false);
         await closeAll();
-        return opts;
+        return result.options;
       }
       await closeAll();
       return [];
@@ -364,35 +593,46 @@
       if (!t || t.tagName !== 'INPUT') return [];
       const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set;
       const fire = v => { setter.call(t, v); t.dispatchEvent(new win.Event('input', { bubbles: true })); };
-      let acc = [];
+      let acc = [], partial = null, steps = 0, hasHierarchy = false;
+      const original = t.value;                 // put back exactly what was there, never leave the field emptied
       await closeAll();
       t.scrollIntoView({ block: 'center' });
       try { t.focus({ preventScroll: true }); } catch (e) {}
       try { fullClick(t); } catch (e) {}
-      for (const ch of (cfg.typeaheadLetters || '').split('')) {
-        fire(ch);
-        const t0 = Date.now();
-        let got = [];
-        while (Date.now() - t0 < Math.min(cfg.openWaitMs, 1500)) {
-          await sleep(150);
-          got = readOptions(currentLists(t));
-          if (got.length) { await sleep(150); got = readOptions(currentLists(t)); break; }
+      try {
+        for (const ch of (cfg.typeaheadLetters || '').split('')) {
+          fire(ch);
+          const t0 = Date.now();
+          let got = [];
+          while (Date.now() - t0 < Math.min(cfg.openWaitMs, 1500)) {
+            await sleep(150);
+            got = readOptions(currentLists(t));
+            if (got.length) { await sleep(150); break; }
+          }
+          if (got.length) {
+            const result = await drainList(t, id);
+            acc = uniqArr(acc.concat(got, result.options)); steps += result.steps; hasHierarchy ||= result.hasHierarchy;
+            if (result.reason !== 'observed-end') partial = result.reason;
+          }
         }
-        acc = uniqArr(acc.concat(got));
+      } finally {
+        try { fire(original); } catch (e) {}
       }
-      fire('');
+      if (acc.length) noteCapture(id, { options: acc, reason: partial || 'observed-end', steps, hasHierarchy }, true);
       await closeAll();
       return acc;
     }
 
     /* ---- state ---- */
     const store = {};
+    const captureInfo = {};
     let ids = [];
     const TOGGLES = [];
 
     /* ============ public: prepare ============ */
     async function prepare() {
       guard();
+      ctx.disposers.push(installGuards(win, ctx));      // log + block writes / dialogs for the whole capture
       if (isMain && cfg.preScroll) {
         const y0 = win.scrollY;
         for (let i = 0, y = 0; i < 80 && y < doc.documentElement.scrollHeight; i++, y += win.innerHeight * 0.8) {
@@ -408,8 +648,8 @@
 
     /* ============ public: captureDropdowns ============ */
     async function captureDropdowns(p0, p1) {
-      const triggers = uniqArr([...doc.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], input[aria-autocomplete]')]
-        .filter(e => e.tagName !== 'SELECT' && !e.closest('[aria-hidden="true"]')));
+      const triggers = uniqArr([...doc.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="tree"], input[aria-autocomplete]')]
+        .filter(e => e.tagName !== 'SELECT' && !e.closest('[aria-hidden="true"]') && !isExcluded(e)));
       ids = [];
       triggers.forEach((t, i) => {
         const id = 'dd' + (i + 1); ids.push(id);
@@ -439,6 +679,134 @@
         }
       }
       await closeAll();
+    }
+
+    // Recapture a single control in its CURRENT dependency context, never reuse stale options.
+    async function captureContext(t, id) {
+      t.setAttribute('data-ddid', id);
+      const ctl = t.closest('[class*="control"]'); if (ctl) ctl.setAttribute('data-ddwrap', id);
+      delete hint[id]; finalEmpty.delete(id); delete captureInfo[id];
+      if (t.disabled || t.getAttribute('aria-disabled') === 'true') return { options: [], status: 'disabled' };
+      let options = await captureOne(id, cfg.openWaitMs, false);
+      if (!options.length && cfg.recursiveSearch && t.tagName === 'INPUT') options = await probeTypeahead(id);
+      return { options, status: captureInfo[id]?.status || 'not-captured', detail: captureInfo[id] || null };
+    }
+    function optionNodes(lists) {
+      return [...new Set(lists.flatMap(l => {
+        let a = [...l.querySelectorAll(STRICT_OPTION_SEL + ', [role="treeitem"]')];
+        if (!a.length) a = [...l.querySelectorAll(OPTION_SEL)];
+        return a.filter(n => visible(n) && !NO_RESULTS.test(optionLabel(n)) && optionLabel(n) && !a.some(o=>o!==n&&o.contains(n)&&expandable(o)));
+      }))];
+    }
+    function optionLabel(n) {
+      const c = n.cloneNode(true);
+      c.querySelectorAll('[role="group"], [role="listbox"], [role="menu"], [role="tree"], [role="option"], [role="treeitem"]').forEach(x => x.remove());
+      return (n.getAttribute('aria-label') || c.textContent || '').trim();
+    }
+    const expandable = n => /^(true|menu|listbox|tree|grid)$/.test(n.getAttribute('aria-haspopup') || '') || n.hasAttribute('aria-expanded') || !!n.querySelector('[role="group"], [role="menu"], [role="listbox"]');
+    function allowedOption(n) { return !n.disabled && n.getAttribute('aria-disabled') !== 'true' && !isExcluded(n) && !n.closest('a[href], button[type="submit"], button[type="reset"]'); }
+    async function openContext(t, id) {
+      const order = hint[id] === undefined ? STRATEGIES : [STRATEGIES[hint[id]], ...STRATEGIES.filter((_, i) => i !== hint[id])];
+      for (const strat of order) {
+        const r = await openWith(id, strat, cfg.openWaitMs);
+        if (r.t || r.sawList) return byId(id) || t;
+      }
+      return null;
+    }
+    function setSearch(t, value) {
+      const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set;
+      setter.call(t, value); t.dispatchEvent(new win.Event('input', { bubbles: true }));
+    }
+    // Exact label search across a virtualized list, with optional type-ahead fallback.
+    async function findOption(t, id, label, provider) {
+      let match = null, ambiguous = false;
+      await drainList(t, id, ls => {
+        const candidates = optionNodes(ls).filter(n => optionLabel(n) === label);
+        if (candidates.length > 1) { ambiguous = true; return true; }
+        match = candidates[0] || null; return !!match;
+      }, provider);
+      if (ambiguous) return null;
+      if (!match && !provider && t.tagName === 'INPUT') {
+        setSearch(t, label); await sleep(Math.max(cfg.openWaitMs, 500));
+        await drainList(t, id, ls => { const a = optionNodes(ls).filter(n => optionLabel(n) === label); if (a.length > 1) { ambiguous = true; return true; } match = a[0] || null; return !!match; });
+      }
+      return !ambiguous && match && allowedOption(match) ? match : null;
+    }
+    async function enterSubmenu(t, id, n, parentProvider) {
+      const before = new Set(visibleLists());
+      const parent = parentProvider ? parentProvider() : currentLists(t);
+      const original = optionNodes(parent).map(optionLabel).join('\u0000');
+      // A true submenu may open on hover rather than click. Prefer hover first.
+      hoverOn(n); await sleep(Math.min(300, cfg.recursiveSettleMs));
+      const provider = () => {
+        const fresh = visibleLists().filter(l => !before.has(l));
+        if (fresh.length) return fresh.filter(l => !fresh.some(o => o !== l && l.contains(o)));
+        const nested = [...n.querySelectorAll('[role="group"], [role="listbox"], [role="menu"], [role="tree"]')].filter(visible);
+        if (nested.length) return nested;
+        const cur = currentLists(byId(id) || t);
+        return cur.length && optionNodes(cur).map(optionLabel).join('\u0000') !== original ? cur : [];
+      };
+      if (!provider().length) { fullClick(n); await sleep(cfg.recursiveSettleMs); }
+      return provider;
+    }
+    async function followMenuPath(t, id, path, pickLeaf) {
+      t = await openContext(t, id); if (!t) return null;
+      let provider;
+      for (let i = 0; i < path.length; i++) {
+        const n = await findOption(t, id, path[i], provider);
+        if (!n) { await closeAll(); return null; }
+        if (i === path.length - 1 && pickLeaf) { fullClick(n); await closeAll(); return true; }
+        if (!expandable(n)) { await closeAll(); return null; }
+        provider = await enterSubmenu(t, id, n, provider);
+      }
+      return { t, provider };
+    }
+    async function captureHierarchy(t, id) {
+      const trees = [], todo = [[]]; let count = 0, partial = false;
+      while (todo.length) {
+        ctx.check();
+        const path = todo.shift();
+        if (++count > cfg.recursiveMaxMenuBranches || path.length > cfg.recursiveMaxDepth) { partial = true; break; }
+        const open = await followMenuPath(t, id, path, false);
+        if (!open) { partial = true; continue; }
+        const entries = new Map();
+        // Avoid a second full scroll for flat dropdowns: only drill menus with explicit hierarchy hints.
+        if (!path.length && !captureInfo[id]?.hasHierarchy && t.getAttribute('aria-haspopup')!=='tree' && !optionNodes(currentLists(open.t)).some(expandable) && !currentLists(open.t).some(l => l.querySelector('[role="treeitem"], [aria-haspopup], [aria-expanded]'))) {
+          await closeAll(); return null;
+        }
+        const r = await drainList(open.t, id, lists => {
+          for (const n of optionNodes(lists)) {
+            const label = optionLabel(n); if (!label) continue;
+            entries.set(label, { label, expandable: expandable(n), disabled: !allowedOption(n) });
+          }
+          return false;
+        }, open.provider);
+        if (r.reason !== 'observed-end') partial = true;
+        if (!entries.size) partial = true;
+        for (const item of entries.values()) if (item.expandable && !item.disabled) todo.push([...path, item.label]);
+        trees.push({ path, options: [...entries.values()] });
+        await closeAll();
+      }
+      return { nodes: trees, status: partial ? 'partial' : 'observed-end' };
+    }
+    async function selectContext(t, id, path) { return !!(await followMenuPath(t, id, path, true)); }
+    function selectedContext(t) {
+      const ctl = t.closest('[class*="control"]') || t.parentElement;
+      const sv = ctl && ctl.querySelector('[class*="single-value"], [class*="singleValue"], [data-selected-value]');
+      if (sv && visible(sv)) return txt(sv);
+      if (t.tagName === 'INPUT') return t.value || '';
+      return txt(t);
+    }
+    function clearControl(t) {
+      const ctl = t.closest('[class*="control"]') || t.parentElement;
+      return ctl && [...ctl.querySelectorAll('[aria-label], [class*="clear-indicator"], [class*="clearIndicator"], [class*="clearValue"]')].find(n => n !== t && visible(n) && !isExcluded(n) && (/^clear( (selection|value|all))?$/i.test(n.getAttribute('aria-label') || '') || /clear[-_]?indicator|clearValue/i.test(String(n.className))));
+    }
+    async function clearContext(t) {
+      const clear = clearControl(t);
+      if (clear) fullClick(clear);
+      else if (t.tagName === 'INPUT') { setSearch(t, ''); key(t, 'keydown', 'Backspace', 'Backspace', 8); }
+      await closeAll(); await sleep(cfg.recursiveSettleMs);
+      return selectedContext(t) === '';
     }
 
     /* ============ public: recordToggles ============ */
@@ -480,15 +848,30 @@
       const noise = new Set(idle.changes.map(c => eid(c.el) + '|' + c.attr));
       const idleAdded = new Set(idle.added.map(a => a.node));
 
-      const sel = [
-        '[data-toggle="dropdown"]', '[data-bs-toggle="dropdown"]',
-        '[class*="dropdown"] > *:first-child', '[class*="lang"] > *:first-child', '[class*="locale"] > *:first-child',
-        '[aria-expanded]:not([role="combobox"])',
-      ].concat(cfg.extraTriggers || []).join(',');
-      const cands = uniqArr([...doc.querySelectorAll(sel)])
-        .filter(e => visible(e) && !e.disabled && !e.hasAttribute('data-ddid') &&
-                     !e.closest('[data-ddwrap], [role="listbox"], [role="combobox"], select'))
-        .slice(0, cfg.maxToggles);
+      // 1) Things that SAY they are menus (ARIA / Bootstrap attributes, or selectors you add yourself).
+      // 2) Guesses from class names (".lang", ".dropdown"). Guesses whose label sounds like an action are skipped.
+      const strongSel = ['[data-toggle="dropdown"]', '[data-bs-toggle="dropdown"]', '[aria-expanded]:not([role="combobox"])',
+        '[aria-haspopup="menu"]', '[aria-haspopup="true"]'].concat(cfg.extraTriggers || []).join(',');
+      const weakSel = '[class*="dropdown"] > *:first-child, [class*="lang"] > *:first-child, [class*="locale"] > *:first-child';
+      const usable = e => visible(e) && !e.disabled && !e.hasAttribute('data-ddid') && !isExcluded(e) &&
+                          !e.closest('[data-ddwrap], [role="listbox"], [role="combobox"], select') && !isManaged(e);
+      const strong = uniqArr([...doc.querySelectorAll(strongSel)]).filter(usable);
+      const strongSet = new Set(strong);
+      const weak = uniqArr([...doc.querySelectorAll(weakSel)]).filter(e => usable(e) && !strongSet.has(e));
+      let list = strong.map(el => ({ el: el, weak: false, risky: false, label: candidateLabel(el) }))
+        .concat(weak.map(el => ({ el: el, weak: true, risky: looksLikeAction(el), label: candidateLabel(el) })));
+      list.forEach(c => { if (!c.label) c.label = '<' + c.el.tagName.toLowerCase() + (c.el.className && typeof c.el.className === 'string' ? '.' + c.el.className.split(/\s+/)[0] : '') + '>'; });
+
+      let chosen = list.filter(c => !c.risky);
+      const skipped = list.length - chosen.length;
+      if (isMain && cfg.reviewCandidates && ctx.hooks && typeof ctx.hooks.review === 'function' && list.length) {
+        const keep = new Set(await ctx.hooks.review(list.map((c, i) => ({ id: i, label: c.label, weak: c.weak, risky: c.risky }))));
+        ctx.check();
+        chosen = list.filter((c, i) => keep.has(i));
+      } else if (skipped) {
+        ctx.log('Skipped ' + skipped + ' button(s) that look like actions: ' + list.filter(c => c.risky).map(c => '"' + c.label + '"').join(', '));
+      }
+      const cands = chosen.map(c => c.el).slice(0, cfg.maxToggles);
       ctx.log('Checking ' + cands.length + ' possible menu(s) / toggle(s)');
 
       let k = 0;
@@ -500,8 +883,8 @@
           await closeAll();
           trig.scrollIntoView({ block: 'center' }); await sleep(80);
           const s = summarize(await observe(async () => pair[1](), 500));
-          const changes = s.changes.filter(c => !noise.has(eid(c.el) + '|' + c.attr));
-          const added = s.added.filter(a => !idleAdded.has(a.node));
+          const changes = s.changes.filter(c => !isManaged(c.el) && !c.el.closest('[data-ddwrap],[data-ddid]') && !noise.has(eid(c.el) + '|' + c.attr));
+          const added = s.added.filter(a => !isManaged(a.node) && ![...a.node.querySelectorAll(LIST_SEL)].some(isManaged) && !isManaged(a.parent) && !a.parent.closest('[data-ddwrap],[data-ddid]') && !idleAdded.has(a.node));
           if (changes.length || added.length) { rec = { mode: pair[0], changes: changes, added: added }; break; }
         }
         if (!rec) continue;
@@ -533,6 +916,7 @@
       doc.querySelectorAll('[data-ddid]').forEach(e => e.removeAttribute('data-ddid'));
       doc.querySelectorAll('[data-ddwrap]').forEach(e => e.removeAttribute('data-ddwrap'));
       doc.querySelectorAll('[data-ddm]').forEach(e => e.removeAttribute('data-ddm'));
+      doc.querySelectorAll('[data-pf-key], [data-pf-scope]').forEach(e => { e.removeAttribute('data-pf-key'); e.removeAttribute('data-pf-scope'); });
     }
 
     return {
@@ -540,11 +924,107 @@
       captureDropdowns: captureDropdowns,
       recordToggles: recordToggles,
       untag: untag,
+      planClosedSnapshot,
+      menuStyles,
+      captureContext, captureHierarchy, selectContext, selectedContext, clearContext, clearControl, closeAll,
+      mergeInitial(id,options,info) { store[id]=options; if(info)captureInfo[id]=info; if(!ids.includes(id))ids.push(id); },
       dispose: unguard,
       get optsMap() { const o = {}; Object.keys(store).forEach(k => { if (store[k] && store[k].length) o[k] = store[k]; }); return o; },
+      get captureInfo() { return captureInfo; },
       get allIds() { return ids; },
       get toggles() { return TOGGLES; },
+      hierarchy: {}, recursive: null,
     };
+  }
+
+
+  /* ------------------------------------------------------------------ *
+   * GUARD: while PageFossil clicks things, the page's own code runs (that
+   * is how lazy dropdowns fill up). So that a click can never quietly
+   * change data, we temporarily:
+   *   - log every request the page makes (fetch, XHR, sendBeacon)
+   *   - block write requests (see cfg.guardNetwork)
+   *   - answer confirm / alert / prompt with "no" and stop window.open
+   * Everything is put back when the capture ends.
+   *
+   * What this CANNOT stop: code that saved a reference to the original
+   * fetch before PageFossil ran, Web Workers, service workers, WebSockets,
+   * GET requests that have side effects, and (in the default mode) POST
+   * requests, because many apps read data with POST (GraphQL, Aura).
+   * ------------------------------------------------------------------ */
+  const READ_METHODS = { GET: 1, HEAD: 1, OPTIONS: 1 };
+
+  function installGuards(win, ctx) {
+    const cfg = ctx.cfg, act = ctx.activity;
+    const undo = [];
+
+    const swap = (obj, name, make) => {
+      try {
+        const own = Object.prototype.hasOwnProperty.call(obj, name);
+        const orig = obj[name];
+        if (typeof orig !== 'function') return;
+        obj[name] = make(orig);
+        undo.push(() => { if (own) obj[name] = orig; else delete obj[name]; });
+      } catch (e) { /* locked-down page: nothing we can do */ }
+    };
+    const shortUrl = u => {
+      try { const x = new URL(String(u), win.location.href); return (x.origin === win.location.origin ? '' : x.origin) + x.pathname; }
+      catch (e) { return String(u).slice(0, 80); }
+    };
+    const blocks = method => cfg.guardNetwork === 'strict' ? !READ_METHODS[method]
+      : cfg.guardNetwork === 'writes' ? (method === 'PUT' || method === 'PATCH' || method === 'DELETE')
+      : false;
+    const note = (method, url, blocked) => { if (act.requests.length < 2000) act.requests.push({ method: method, url: shortUrl(url), blocked: !!blocked }); };
+
+    // fetch
+    swap(win, 'fetch', orig => function (input, init) {
+      let method = 'GET', url = '';
+      try {
+        method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        url = typeof input === 'string' ? input : ((input && (input.url || input.href)) || String(input));
+      } catch (e) {}
+      const blocked = blocks(method);
+      note(method, url, blocked);
+      if (blocked) return Promise.reject(new TypeError('PageFossil blocked a ' + method + ' request while capturing'));
+      return orig.apply(this, arguments);
+    });
+
+    // XMLHttpRequest
+    const XP = win.XMLHttpRequest && win.XMLHttpRequest.prototype;
+    if (XP) {
+      swap(XP, 'open', orig => function (method, url) { this.__pf = [String(method).toUpperCase(), url]; return orig.apply(this, arguments); });
+      swap(XP, 'send', orig => function () {
+        const info = this.__pf || ['GET', ''];
+        const blocked = blocks(info[0]);
+        note(info[0], info[1], blocked);
+        if (blocked) {
+          const x = this;
+          setTimeout(() => { try { x.dispatchEvent(new win.ProgressEvent('error')); x.dispatchEvent(new win.ProgressEvent('loadend')); } catch (e) {} }, 0);
+          return;
+        }
+        return orig.apply(this, arguments);
+      });
+    }
+
+    // sendBeacon: fire-and-forget POSTs (analytics, "save on unload"). Never needed to read a page.
+    if (win.navigator && win.navigator.sendBeacon) {
+      swap(win.navigator, 'sendBeacon', orig => function (url) {
+        const blocked = cfg.guardNetwork !== 'off';
+        note('BEACON', url, blocked);
+        return blocked ? false : orig.apply(this, arguments);
+      });
+    }
+
+    // dialogs and pop-up windows
+    if (cfg.blockDialogs) {
+      const say = (type, m) => { if (act.dialogs.length < 200) act.dialogs.push({ type: type, message: String(m == null ? '' : m).replace(/\s+/g, ' ').slice(0, 140) }); };
+      swap(win, 'confirm', () => function (m) { say('confirm', m); return false; });
+      swap(win, 'alert', () => function (m) { say('alert', m); });
+      swap(win, 'prompt', () => function (m) { say('prompt', m); return null; });
+      swap(win, 'open', () => function (u) { say('window.open', u); return null; });
+    }
+
+    return function uninstall() { undo.splice(0).reverse().forEach(fn => { try { fn(); } catch (e) {} }); };
   }
 
 
@@ -615,7 +1095,7 @@
     return '';
   }
 
-  function extractSchema(doc, optsMap, frameName, redact) {
+  function extractSchema(doc, optsMap, frameName, redact, captureInfo) {
     const fields = [];
     const seenGroup = new Set();
     const els = [...new Set([...doc.querySelectorAll('input, select, textarea, [role="combobox"], [data-ddid]')])];
@@ -649,6 +1129,7 @@
         f.label = labelFor(doc, el); if (hasStar(labelRaw(doc, el))) f.required = true;
         f.options = (optsMap[el.getAttribute('data-ddid')] || []).slice();
         f.optionsCaptured = f.options.length > 0;
+        f.optionCapture = (captureInfo || {})[el.getAttribute('data-ddid')] || { status: 'not-captured' };
       } else if (type === 'radio' || type === 'checkbox') {
         const nm = el.getAttribute('name');
         const gkey = nm ? type + ':' + nm : null;
@@ -680,13 +1161,237 @@
     return fields;
   }
 
-  const SCHEMA_COLS = ['index', 'frame', 'section', 'label', 'type', 'required', 'name', 'id', 'placeholder', 'optionCount', 'options'];
+  const SCHEMA_COLS = ['index', 'frame', 'section', 'label', 'type', 'required', 'name', 'id', 'placeholder', 'optionCount', 'options', 'conditions'];
   function fieldsToCsv(fields) {
     const rows = fields.map(f => ({
       index: f.index, frame: f.frame, section: f.section, label: f.label, type: f.type, required: f.required ? 'yes' : 'no',
-      name: f.name, id: f.id, placeholder: f.placeholder, optionCount: f.options.length, options: f.options.join(' | '),
+      name: f.name, id: f.id, placeholder: f.placeholder, optionCount: f.options.length, options: f.options.join(' | '), conditions: f.conditions ? f.conditions.map(c=>(c.label||c.key)+' = '+c.value).join(' > ') : '',
     }));
     return toCsv(rows, SCHEMA_COLS);
+  }
+
+  /* Recursive finite-choice form exploration. Only controls, never submit/next buttons.
+     Each captured state owns its exact option lists and sanitized offline form fragment. */
+  async function exploreForms(doc, win, ctx, eng, frame) {
+    const cfg = ctx.cfg, started = Date.now(), scopes = [], notes = new Set();
+    let attempts = 0, serial = 0, stopped = false, totalBytes = 0;
+    const baseOpts = eng.optsMap, baseInfo = Object.assign({}, eng.captureInfo), initialCaptures = [];
+    const SEL = 'input:not([type=hidden]):not([type=submit]):not([type=reset]):not([type=button]):not([type=image]),select,textarea,[role="combobox"],[aria-haspopup="listbox"],[aria-haspopup="tree"],input[aria-autocomplete]';
+    const excluded = e => !!e.closest('[data-pagefossil-ui],[aria-hidden="true"], [role="listbox"], [role="menu"], [role="tree"]') || (cfg.excludeSelectors || []).some(s => { try { return !!e.closest(s); } catch (_) { return false; } });
+    const eligible = e => !excluded(e) && !/^(?:g-recaptcha|h-captcha)/.test(e.name || e.id || '') && (visible(e)||(/^(radio|checkbox)$/.test(e.type||'')&&[...e.labels||[]].some(visible))) && !(e.parentElement?.closest('[role="combobox"]') && !e.matches('[role="combobox"]'));
+    const controls = scope => [...scope.querySelectorAll(SEL)].filter(eligible);
+    const isCustom = e => e.tagName !== 'SELECT' && (e.hasAttribute('data-ddid') || e.matches('[role="combobox"],[aria-haspopup="listbox"],[aria-haspopup="tree"],input[aria-autocomplete]'));
+    const notify = m => { if (!notes.has(m)) { notes.add(m); ctx.warn('Recursive capture: ' + m); } };
+    const budget = () => {
+      ctx.check();
+      if (stopped) return false;
+      if (attempts >= cfg.recursiveMaxBranches || Date.now() - started >= cfg.recursiveMaxMs || totalBytes >= cfg.recursiveMaxBytes) {
+        notify('Safety budget reached; remaining branches were not explored.'); stopped = true; return false;
+      }
+      return true;
+    };
+    // Strict by default for branch selection. Some sites fetch choices with POST; only explicit opt-in permits those.
+    const restoreGuard = installGuards(win, Object.assign({}, ctx, { cfg: Object.assign({}, cfg, { guardNetwork: cfg.recursiveAllowPost ? cfg.guardNetwork : 'strict' }) }));
+    const fp = win.HTMLFormElement?.prototype, submit = fp?.submit, requestSubmit = fp?.requestSubmit;
+    if (fp) { try { fp.submit = function () { notify('Blocked programmatic form submission.'); }; fp.requestSubmit = function () { notify('Blocked programmatic form submission.'); }; } catch (_) {} }
+    const beforeBlocked = ctx.activity.requests.filter(r => r.blocked).length;
+    const sleep = ms => ctx.sleep(ms);
+    async function settle(scope) {
+      // Observe real DOM changes and busy flags rather than assuming a fixed AJAX delay.
+      let last = Date.now(), first = last;
+      const mo = new win.MutationObserver(records => { if (records.some(r => !/^data-(?:pf|dd)/.test(r.attributeName || ''))) last = Date.now(); });
+      mo.observe(scope, { childList: true, subtree: true, attributes: true, characterData: true });
+      try {
+        while (true) {
+          await sleep(Math.min(250, cfg.recursiveSettleMs));
+          const now = Date.now();
+          const busy = [...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"], [class*="spinner"], [class*="loading"]')].some(e => visible(e) && (e.getAttribute('aria-busy') === 'true' || e.getAttribute('role') === 'progressbar' || /loading|spinner/i.test(String(e.className))));
+          if (!busy && now - last >= cfg.recursiveSettleMs) return true;
+          if (now - first >= cfg.recursiveLoadingMs) { notify('A conditional state did not settle before its loading timeout.'); return false; }
+        }
+      } finally { mo.disconnect(); }
+    }
+    function safeFragment(scope) {
+      const c = scope.cloneNode(true);
+      eng.planClosedSnapshot(scope,c)();
+      const liveByKey = new Map(controls(scope).map(e=>[e.getAttribute('data-pf-key'),e]));
+      c.querySelectorAll('script, noscript, iframe, object, embed, base, meta, [data-pagefossil-ui], input[type="hidden"], textarea[name*="captcha"]').forEach(e => e.remove());
+      for (const e of [c, ...c.querySelectorAll('*')]) {
+        for (const a of [...e.attributes]) {
+          if (/^on/i.test(a.name) || /^(srcdoc|action|formaction|autofocus|nonce|integrity)$/i.test(a.name) || /^(?:javascript|vbscript):/i.test(a.value.trim())) e.removeAttribute(a.name);
+          else if (/^(src|href|poster)$/i.test(a.name) && a.value && !/^(#|data:|mailto:|tel:)/i.test(a.value)) e.setAttribute(a.name, abs(a.value, doc.baseURI));
+        }
+        // Never serialize transient typed answers into branch fragments. Offline replay preserves common user edits.
+        if (e.matches('input:not([type=radio]):not([type=checkbox]),textarea')) { e.removeAttribute('value'); if (e.tagName === 'TEXTAREA') e.textContent = ''; }
+        if (e.matches('input[type=radio],input[type=checkbox]')) { const live = liveByKey.get(e.getAttribute('data-pf-key')); if (live?.checked) e.setAttribute('checked',''); else e.removeAttribute('checked'); }
+        if (e.tagName === 'SELECT') { const live = liveByKey.get(e.getAttribute('data-pf-key')); [...e.options].forEach((o,i) => live?.options[i]?.selected ? o.setAttribute('selected','') : o.removeAttribute('selected')); }
+        if (e.tagName === 'BUTTON' && e.type === 'submit') e.setAttribute('type','button');
+      }
+      return c.innerHTML;
+    }
+    const forms = [...doc.querySelectorAll('form')].filter(f => controls(f).length);
+    const roots = forms.length ? forms : (controls(doc.body).length ? [doc.body] : []);
+    if (forms.length && controls(doc.body).some(e => !e.closest('form'))) notify('Controls outside the detected forms are captured in the ordinary schema, not the recursive graph.');
+    try {
+      for (const scope of roots) {
+        if (!budget()) break;
+        if (scope.querySelector('iframe, input[type=file]')) {
+          // Capturing is safe, but replacement offline cannot preserve FileList or nested frame state.
+          notify('Offline state changes in forms with file inputs or iframes may require reattaching files; embedded frames are captured separately.');
+        }
+        const sid = 'pf-scope-' + (++serial); scope.setAttribute('data-pf-scope', sid);
+        const keyToId = new Map(), nodes = [], issues = [], cache = new Map();
+        function tag() {
+          const seen = new Map();
+          return controls(scope).map(e => {
+            const type = isCustom(e) ? 'dropdown' : e.tagName === 'SELECT' ? (e.multiple ? 'select-multiple' : 'select') : e.type || e.tagName.toLowerCase();
+            const raw = [e.id || e.name || labelFor(doc,e) || type, type, /^(radio|checkbox)$/.test(type) ? e.value : ''].join('|');
+            const n = (seen.get(raw)||0)+1; seen.set(raw,n);
+            const key = raw+'|'+n; e.setAttribute('data-pf-key',key);
+            if (type === 'dropdown') {
+              if (!keyToId.has(key)) keyToId.set(key,e.getAttribute('data-ddid') || ('ddr'+sid+'-'+(keyToId.size+1)));
+              e.setAttribute('data-ddid',keyToId.get(key));
+              const ctl=e.closest('[class*="control"]'); if(ctl) ctl.setAttribute('data-ddwrap',keyToId.get(key));
+            }
+            return { e,key,type };
+          });
+        }
+        const get = key => tag().find(x => x.key === key);
+        const enabled = e => !e.disabled && !e.closest('fieldset[disabled]') && e.getAttribute('aria-disabled') !== 'true';
+        const selected = x => x.type === 'dropdown' ? eng.selectedContext(x.e) : x.type === 'select-multiple' ? [...x.e.selectedOptions].map(o=>o.value) : /^(checkbox|radio)$/.test(x.type) ? x.e.checked : x.e.value;
+        function choices(x, options, hierarchy) {
+          const { e,type }=x;
+          if (!enabled(e)) return [];
+          if (type === 'select' || type === 'select-multiple') return [...e.options].filter(o=>!o.disabled && !o.closest('optgroup[disabled]')).map(o=>({ value:o.value,label:txt(o), ...(type==='select-multiple'?{multi:true}:{}) }));
+          if (type === 'radio') return [{value:true,label:labelFor(doc,e)||e.value}];
+          if (type === 'checkbox') return [{value:false,label:'Unchecked'},{value:true,label:'Checked'}];
+          if (type === 'dropdown') {
+            if (hierarchy?.nodes?.length) return hierarchy.nodes.flatMap(n=>n.options.filter(o=>!o.expandable&&!o.disabled).map(o=>({value:o.label,label:o.label,path:[...n.path,o.label]})));
+            return options.map(o=>({value:o,label:o,path:[o]}));
+          }
+          return [];
+        }
+        async function describe(initial, path) {
+          const fields=[], opts={}, hierarchy={};
+          for (const x of tag()) {
+            const e=x.e, dd=e.getAttribute('data-ddid'); let options=[], optionValues=[], status='native', tree=null;
+            if (x.type==='dropdown') {
+              if (initial && Object.prototype.hasOwnProperty.call(baseOpts,dd)) { options=baseOpts[dd]; status=baseInfo[dd]?.status||'observed-end'; }
+              else if (enabled(e) && budget()) { const r=await eng.captureContext(e,dd); options=r.options; status=r.status; }
+              else status='disabled';
+              // Probe explicitly hierarchical controls even if their root capture looked flat.
+              if (enabled(e) && budget() && (e.getAttribute('aria-haspopup')==='tree' || eng.captureInfo[dd]?.hasHierarchy || e.getAttribute('aria-haspopup')==='menu')) {
+                tree=await eng.captureHierarchy(e,dd); if(tree){ hierarchy[dd]=tree; if(tree.status==='partial') notify('A nested menu has unexplored or inaccessible branches.'); }
+              }
+              opts[dd]=options;
+              if(initial) initialCaptures.push({id:dd,options,info:eng.captureInfo[dd]||{status}});
+              if (enabled(e) && !['observed-end'].includes(status)) notify('A custom dropdown has unverified option coverage: '+(labelFor(doc,e)||dd)+' ('+status+').');
+            } else if (x.type.startsWith('select')) { options=[...e.options].map(o=>txt(o)); optionValues=[...e.options].map(o=>o.value); }
+            const c=choices(x,options,tree);
+            fields.push({ key:x.key, id:e.id||'', name:e.name||'', label:labelFor(doc,e), type:x.type, required:!!(e.required||e.getAttribute('aria-required')==='true'||hasStar(labelRaw(doc,e))), disabled:!enabled(e), placeholder:e.getAttribute('placeholder')||'', options, optionValues, optionCapture:status, choices:c, dropdownId:dd||undefined, selected:c.length && (x.type!=='dropdown'||c.some(o=>o.value===selected(x))||selected(x)==='')?selected(x):undefined, section:sectionOf(e) });
+          }
+          return { fields,opts,hierarchy };
+        }
+        // Compare dependencies, excluding the choice itself. A changed list, field, visibility, or required flag is a new state.
+        const signature = d => JSON.stringify(d.fields.map(f=>[f.key,f.label,f.type,f.required,f.disabled,f.placeholder,f.options,f.optionValues,f.choices,f.dropdownId&&d.hierarchy[f.dropdownId]||null]));
+        function liveSignature() { return JSON.stringify(tag().map(x=>[x.key,x.type,enabled(x.e),x.e.required,[...x.e.options||[]].map(o=>[o.value,txt(o),o.disabled])])); }
+        const original = node => new Map(tag().map(x=>{const value=selected(x), f=node.fields.find(z=>z.key===x.key), match=f?.choices.filter(c=>c.value===value)||[]; return [x.key,{type:x.type,value,path:match.length===1?match[0].path:undefined}];}));
+        const setNative = (e, value) => {
+          if (e.tagName==='SELECT' && e.multiple) [...e.options].forEach(o=>{o.selected=value.includes(o.value);});
+          else if(e.tagName==='SELECT') { const setter=Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype,'value').set; setter.call(e,value); }
+          else if(/^(radio|checkbox)$/.test(e.type)) { if(e.checked===value) return; e.click(); if(e.checked===value)return; const setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'checked').set; setter.call(e,value); }
+          else { const P=e.tagName==='TEXTAREA'?win.HTMLTextAreaElement.prototype:win.HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(P,'value')?.set.call(e,value); }
+          e.dispatchEvent(new win.Event('input',{bubbles:true})); e.dispatchEvent(new win.Event('change',{bubbles:true}));
+        };
+        const same = (a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        async function choose(field,choice) {
+          const x=get(field.key); if(!x||!enabled(x.e)) return false;
+          if (field.type==='dropdown') return eng.selectContext(x.e,field.dropdownId,choice.path||[choice.label]);
+          if (field.type==='select-multiple') { const v=selected(x); setNative(x.e,v.includes(choice.value)?v.filter(a=>a!==choice.value):[...v,choice.value]); return true; }
+          if (field.type==='radio'||field.type==='checkbox'||field.type==='select') { setNative(x.e,choice.value); return same(selected(x),choice.value); }
+          return false;
+        }
+        async function restore(saved) {
+          // Reapply parent first, then restored descendants; selecting a parent can recreate DOM nodes.
+          for(let pass=0;pass<2;pass++) {
+            for(const [k,v] of saved) {
+              const x=get(k); if(!x||same(selected(x),v.value))continue;
+              if(!enabled(x.e))continue;
+              if(x.type==='dropdown') {
+                if(v.value==='') await eng.clearContext(x.e);
+                else await eng.selectContext(x.e,x.e.getAttribute('data-ddid'),v.path||[v.value]);
+                await sleep(cfg.recursiveSettleMs);
+              } else if(/^(radio|checkbox|select|select-multiple)$/.test(x.type)) { setNative(x.e,v.value); await sleep(cfg.recursiveSettleMs); }
+              // Free text is not actively altered by the explorer; do not send it through arbitrary input handlers.
+              else if(!/^(file|password)$/.test(x.type) && x.e.value!==v.value) { try { x.e.value=v.value; } catch(_){} }
+            }
+          }
+          await settle(scope);
+          return [...saved].every(([k,v])=>{const x=get(k);return x&&same(selected(x),v.value);});
+        }
+        function addNode(d,path) {
+          const html=safeFragment(scope); totalBytes+=html.length*2+JSON.stringify(d).length*2;
+          const n={id:nodes.length,path,fields:d.fields,opts:d.opts,hierarchy:d.hierarchy,html,edges:[]}; nodes.push(n); return n;
+        }
+        async function visit(node,used,depth) {
+          if(!budget())return;
+          if(depth>=cfg.recursiveMaxDepth){notify('Maximum recursive depth reached.');return;}
+          const tokenFor=(f,ch)=>f.type==='select-multiple'&&cfg.recursiveCombinations?f.key+'|multi|'+ch.value:f.key;
+          const candidates=node.fields.filter(f=>f.choices.some(ch=>!used.has(tokenFor(f,ch)))&&!(f.type==='radio'&&f.selected===true));
+          // Prefer native parents and small catalogs; do not skip large catalogs, but respect the total budget.
+          candidates.sort((a,b)=>(a.type==='dropdown')-(b.type==='dropdown')||a.choices.length-b.choices.length);
+          for(const f of candidates) {
+            for(const ch of f.choices) {
+              if(used.has(tokenFor(f,ch)))continue;
+              if(!budget())return;
+              const live=get(f.key); if(!live||!enabled(live.e))continue;
+              if(f.type!=='select-multiple'&&same(selected(live),ch.value))continue;
+              if(f.type==='dropdown' && live.e.tagName!=='INPUT' && !f.choices.some(c=>c.value===selected(live)) && !eng.clearControl(live.e)) { notify('Skipped non-reversible custom choice '+f.label+' (no clear control).'); break; }
+              const saved=original(node), baseline=liveSignature(); attempts++;
+              ctx.log('  branch '+attempts+': '+(f.label||f.key)+' → '+ch.label);
+              const edge={key:f.key,value:ch.value,label:ch.label,path:ch.path||undefined,target:null,status:'unverified'}; node.edges.push(edge);
+              let applied=false, child=null;
+              try {
+                applied=await choose(f,ch); if(!applied){edge.status='selection-failed';notify('Could not select an exact option in '+(f.label||f.key));continue;}
+                if(!await settle(scope)){edge.status='loading-timeout';continue;}
+                // Capture every currently visible custom field in context, since its remote choices may change without DOM mutation.
+                const d=await describe(false,[...node.path, {key:f.key,label:f.label,value:ch.value,optionPath:ch.path}]);
+                const changed=signature(d)!==signature(node);
+                if(changed||cfg.recursiveCombinations){
+                  const path=[...node.path,{key:f.key,label:f.label,value:ch.value,optionPath:ch.path}];
+                  child=addNode(d,path); edge.target=child.id; edge.status='captured';
+                  const next=new Set(used); next.add(tokenFor(f,ch));
+                  // A select may replace its own menu with another tier. Permit re-entry if its options changed.
+                  const cf=d.fields.find(z=>z.key===f.key); if(cf&&JSON.stringify(cf.choices)!==JSON.stringify(f.choices))next.delete(f.key);
+                  await visit(child,next,depth+1);
+                } else edge.status='no-observed-dependency';
+              } catch(e) { if(String(e?.message)==='cancelled')throw e; edge.status='error'; notify('Branch failed: '+String(e?.message||e)); }
+              finally {
+                if(!ctx.cancelled) {
+                  if(!await restore(saved)||liveSignature()!==baseline){notify('Original form state could not be fully restored after '+(f.label||f.key)+'. Exploration stopped to avoid further changes.'); stopped=true;edge.restored=false;}
+                } else { // cancellation still attempts immediate native rollback without waiting for capture hooks
+                  for(const [k,v] of saved){const x=get(k);if(x&&/^(radio|checkbox|select|select-multiple)$/.test(x.type)){try{setNative(x.e,v.value);}catch(_){}}}
+                  notify('Cancelled during a branch; custom controls may need manual restoration.');
+                }
+              }
+            }
+          }
+        }
+        const initial=await describe(true,[]), rootNode=addNode(initial,[]);
+        Object.assign(eng.hierarchy,initial.hierarchy);
+        await visit(rootNode,new Set(),0);
+        scopes.push({id:sid,frame:frame||'',nodes,issues});
+      }
+    } finally {
+      restoreGuard(); if(fp){try{fp.submit=submit;fp.requestSubmit=requestSubmit;}catch(_){}}
+      for(const k of Object.keys(eng.captureInfo))delete eng.captureInfo[k]; Object.assign(eng.captureInfo,baseInfo);
+      initialCaptures.forEach(x=>eng.mergeInitial(x.id,x.options,x.info));
+    }
+    if(ctx.activity.requests.filter(r=>r.blocked).length>beforeBlocked)notify('The read-only guard blocked page requests; remote options may be incomplete.');
+    const report={version:1,mode:cfg.recursiveCombinations?'bounded-combinations':'dependency-paths',status:notes.size||stopped?'partial':'observed-paths',attempts,limits:{branches:cfg.recursiveMaxBranches,depth:cfg.recursiveMaxDepth,ms:cfg.recursiveMaxMs,bytes:cfg.recursiveMaxBytes},warnings:[...notes],scopes};
+    eng.recursive=report;
+    ctx.log('Recursive capture: '+attempts+' selection attempts, '+scopes.reduce((n,s)=>n+s.nodes.length,0)+' form states.');
+    return report;
   }
 
 
@@ -717,7 +1422,7 @@
   }
 
   // Gather every stylesheet as text. Sheets we are not allowed to read are fetched; as a last resort they stay as <link>.
-  async function collectCss(doc, baseUrl) {
+  async function collectCss(doc, baseUrl, ctx) {
     let css = '';
     const extra = [];
     const wrap = (sheet, text) => {
@@ -731,7 +1436,7 @@
         css += wrap(sheet, fixUrls([...sheet.cssRules].map(r => r.cssText).join('\n'), base));
       } catch (e) {
         if (sheet.href) {
-          try { css += wrap(sheet, fixUrls(await (await fetch(sheet.href)).text(), sheet.href)); }
+          try { css += wrap(sheet, fixUrls(await (await ctx.nativeFetch(sheet.href)).text(), sheet.href)); }
           catch (e2) { extra.push(sheet.href); }
         }
       }
@@ -779,6 +1484,7 @@
 
     /* 2. clone, then immediately clean our tags off the live page */
     const clone = doc.documentElement.cloneNode(true);
+    const closeClone = eng.planClosedSnapshot(doc.documentElement, clone);
     [liveInputs, liveImgs, liveCanvas, liveFrames].forEach(list => list.forEach(e => {
       e.removeAttribute('data-pv-i'); e.removeAttribute('data-pv-g'); e.removeAttribute('data-pv-c'); e.removeAttribute('data-pv-f');
     }));
@@ -786,6 +1492,7 @@
 
     /* 3. open shadow roots */
     if (cfg.shadowDom) copyShadow(doc.documentElement, clone, ctx);
+    closeClone();
 
     /* 4. remove what must not be in the copy */
     clone.querySelectorAll('script, noscript, base, link[rel="preload"], link[rel="modulepreload"], link[rel="prefetch"], meta[http-equiv="Content-Security-Policy"]').forEach(e => e.remove());
@@ -890,7 +1597,7 @@
 
     /* 10. CSS, with fonts embedded */
     if (depth === 0) ctx.progress(0.8, 'Inlining styles');
-    const cssInfo = await collectCss(doc, baseUrl);
+    const cssInfo = await collectCss(doc, baseUrl, ctx);
     const css = await inlineCssAssets(cssInfo.css, ctx);
     clone.querySelectorAll('style, link[rel="stylesheet"]').forEach(e => e.remove());
 
@@ -907,7 +1614,7 @@
     head.appendChild(style);
 
     const optsScript = cd.createElement('script');
-    optsScript.textContent = 'window.__DD_OPTS=' + jsonForScript(eng.optsMap) + ';window.__DD_TOGGLES=' + jsonForScript(eng.toggles) + ';';
+    optsScript.textContent = 'window.__DD_OPTS=' + jsonForScript(eng.optsMap) + ';window.__DD_STYLE=' + jsonForScript(eng.menuStyles) + ';window.__DD_TOGGLES=' + jsonForScript(eng.toggles) + ';window.__DD_HIERARCHY=' + jsonForScript(eng.hierarchy) + ';window.__PF_RECURSIVE=' + jsonForScript(eng.recursive ? eng.recursive.scopes : []) + ';';
     const behavior = cd.createElement('script');
     behavior.textContent = '(' + behaviorFn.toString() + ')();';
     const body = clone.querySelector('body') || clone;
@@ -930,9 +1637,16 @@
     if (isMain) ctx.progress(0.02, 'Preparing');
     await eng.prepare();
     await eng.captureDropdowns(0.05, 0.40);
+    if (cfg.recursiveForms) {
+      if(isMain) ctx.progress(0.40,'Exploring dependent fields');
+      const report = await exploreForms(doc,win,ctx,eng,frameName);
+      ctx.recursive.push(report);
+    }
     if (cfg.recordToggles) await eng.recordToggles(0.40, 0.58); else ctx.log('Menu recording is off');
 
-    const fields = extractSchema(doc, eng.optsMap, frameName, cfg.redactValues);
+    // Even if the site ignores synthetic Escape/blur, the clone is cleaned independently.
+    await eng.closeAll();
+    const fields = extractSchema(doc, eng.optsMap, frameName, cfg.redactValues, eng.captureInfo);
     fields.filter(f => f.type === 'dropdown' && !f.optionsCaptured).forEach(f => {
       ctx.stats.dropdownsEmpty++;
       ctx.warn('No options captured for "' + (f.label || f.id || 'unnamed dropdown') + '" (disabled, depends on another field, or loads as you type)');
@@ -959,15 +1673,18 @@
    * ------------------------------------------------------------------ */
   const behaviorFn = function () {
     'use strict';
-    var OPTS = window.__DD_OPTS || {}, pop = null, cur = null, hi = -1;
+    var OPTS = window.__DD_OPTS || {}, HIER = window.__DD_HIERARCHY || {}, STYLES = window.__DD_STYLE || {}, pop = null, cur = null, hi = -1, menuPath = [], settingValue = false, previousControls = null;
     document.addEventListener('submit', function (e) { e.preventDefault(); });
     document.addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('a[href="#"]'); if (a) e.preventDefault(); });
 
     /* ---------- custom dropdowns: one list open at a time ---------- */
-    function close() { if (pop) { pop.remove(); pop = null; cur = null; hi = -1; } }
+    function close() { if (pop) {
+      if(cur){cur.setAttribute('aria-expanded','false');cur.removeAttribute('aria-activedescendant');if(previousControls===null)cur.removeAttribute('aria-controls');else cur.setAttribute('aria-controls',previousControls);}
+      pop.remove(); pop = null; cur = null; hi = -1; menuPath = []; previousControls=null;
+    } }
     function currentText(el) { return el.tagName === 'INPUT' ? el.value : (el.textContent || '').trim(); }
 
-    function setValue(el, v) {
+    function setValue(el, v, path) {
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
         el.value = v; el.setAttribute('value', v);
       } else { el.textContent = v; }
@@ -982,44 +1699,63 @@
         }
         sv.textContent = v; sv.style.display = '';
       }
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      settingValue=true; try { el.dispatchEvent(new Event('input', { bubbles: true })); } finally { settingValue=false; }
+      el.dispatchEvent(new CustomEvent('pf-choice', { bubbles: true, detail: { value: v, path: path || [v] } }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
     function items() { return pop ? [].slice.call(pop.querySelectorAll('[data-dd-opt]')) : []; }
     function paintHi() {
       items().forEach(function (d, i) { d.style.background = i === hi ? '#e8f0fe' : (d.getAttribute('data-sel') ? '#f3f6fb' : ''); });
-      var it = items()[hi]; if (it && it.scrollIntoView) it.scrollIntoView({ block: 'nearest' });
+      var it = items()[hi]; if(it&&pop){var a=it.getBoundingClientRect(),b=pop.getBoundingClientRect();if(a.top<b.top)pop.scrollTop-=b.top-a.top;else if(a.bottom>b.bottom)pop.scrollTop+=a.bottom-b.bottom;}
     }
 
     function render(el, filter) {
-      var all = OPTS[el.getAttribute('data-ddid')] || [], f = (filter || '').toLowerCase();
-      var list = f ? all.filter(function (o) { return o.toLowerCase().indexOf(f) > -1; }) : all;
+      var id = el.getAttribute('data-ddid'), tree = HIER[id], all = OPTS[id] || [], f = (filter || '').toLowerCase();
+      var node = tree && tree.nodes.find(function(n){ return JSON.stringify(n.path) === JSON.stringify(menuPath); });
+      var entries = node ? node.options : all.map(function(o){return {label:o,expandable:false,disabled:false};});
+      var list = f ? entries.filter(function(o){return o.label.toLowerCase().indexOf(f)>-1;}) : entries;
       pop.innerHTML = ''; hi = -1;
+      if(menuPath.length){var back=document.createElement('div');back.textContent='‹ Back';back.setAttribute('data-dd-back','');back.style.cssText='padding:8px 12px;cursor:pointer;font-weight:bold;border-bottom:1px solid #ddd';pop.appendChild(back);}
       if (!list.length) {
         var n = document.createElement('div');
         n.textContent = all.length ? 'No matches' : 'No options captured (type-ahead / loads from server)';
         n.style.cssText = 'padding:8px 12px;color:#777'; pop.appendChild(n); return;
       }
       var now = currentText(el);
-      list.forEach(function (o) {
-        var d = document.createElement('div'); d.textContent = o; d.setAttribute('data-dd-opt', '');
+      list.forEach(function (entry) {
+        var o=entry.label; var d = document.createElement('div'); d.setAttribute('role','option'); d.setAttribute('aria-selected',String(o===now)); d.textContent = o + (entry.expandable ? '  ›' : ''); d.setAttribute('data-dd-opt', ''); d.setAttribute('data-dd-label',o); if(entry.expandable)d.setAttribute('data-dd-expand',''); if(entry.disabled)d.setAttribute('aria-disabled','true');
         if (o === now) d.setAttribute('data-sel', '1');
-        d.style.cssText = 'padding:8px 12px;cursor:pointer;' + (o === now ? 'background:#f3f6fb;' : '');
+        d.style.cssText = 'padding:8px 12px;cursor:pointer;' + (entry.disabled?'opacity:.5;cursor:not-allowed;':'') + (o === now ? 'background:#f3f6fb;' : '');
+        Object.assign(d.style,(STYLES[id]||{}).row||{});
         d.onmouseenter = function () { hi = items().indexOf(d); paintHi(); };
         pop.appendChild(d);
       });
     }
 
-    function open(el, showAll) {
-      close();                                   // opening a new one always closes the previous one
-      cur = el; pop = document.createElement('div'); pop.className = 'dd-popup';
-      var host = el.closest('[data-ddwrap]') || el, r = host.getBoundingClientRect();
-      pop.style.cssText = 'position:absolute;z-index:2147483000;background:#fff;color:#222;border:1px solid #bbb;border-radius:4px;' +
-        'box-shadow:0 4px 14px rgba(0,0,0,.25);max-height:280px;overflow:auto;font:14px/1.3 sans-serif;left:' + (r.left + window.scrollX) +
-        'px;top:' + (r.bottom + window.scrollY + 2) + 'px;min-width:' + Math.max(r.width, 220) + 'px';
-      document.body.appendChild(pop); render(el, showAll ? '' : currentText(el));
+    function disabled(el){return el.disabled||el.getAttribute('aria-disabled')==='true'||!!el.closest('fieldset[disabled],[aria-disabled="true"]');}
+    function positionPopup(){
+      if(!pop||!cur)return;
+      if(!cur.isConnected){close();return;}
+      var host=cur.closest('[data-ddwrap]')||cur,r=host.getBoundingClientRect(), style=STYLES[cur.getAttribute('data-ddid')]||{};
+      var below=window.innerHeight-r.bottom-4,above=r.top-4,up=below<Math.min(style.height||280,140)&&above>below;
+      pop.style.width=Math.max(0,Math.min(window.innerWidth-8,r.width||220))+'px';
+      pop.style.left=Math.max(4,Math.min(r.left,window.innerWidth-pop.offsetWidth-4))+'px';
+      pop.style.maxHeight=Math.max(32,Math.min(style.height||280,up?above:below))+'px';
+      pop.style.top=up?Math.max(4,r.top-pop.offsetHeight-2)+'px':(r.bottom+2)+'px';
     }
+    function open(el, showAll) {
+      close(); if(disabled(el))return;
+      cur = el; pop = document.createElement('div'); pop.className = 'dd-popup'; pop.id='pf-active-dropdown';pop.setAttribute('role','listbox');
+      previousControls=el.getAttribute('aria-controls');el.setAttribute('aria-controls',pop.id);el.setAttribute('aria-expanded','true');
+      pop.style.cssText = 'position:fixed;z-index:2147483000;background:#fff;color:#222;border:1px solid #bbb;border-radius:4px;' +
+        'box-shadow:0 4px 14px rgba(0,0,0,.25);max-height:280px;overflow:auto;overscroll-behavior:contain;font:14px/1.3 sans-serif;box-sizing:border-box;';
+      Object.assign(pop.style,(STYLES[el.getAttribute('data-ddid')]||{}).menu||{});
+      if(pop.style.backgroundColor==='rgba(0, 0, 0, 0)'||pop.style.backgroundColor==='transparent')pop.style.backgroundColor='#fff';
+      document.body.appendChild(pop); render(el, showAll ? '' : currentText(el));positionPopup();
+    }
+    window.addEventListener('resize',positionPopup);
+    document.addEventListener('scroll',function(e){if(pop&&!pop.contains(e.target))positionPopup();},true);
 
     function targetFor(t) {
       var w = t.closest('[data-ddwrap]');
@@ -1027,30 +1763,79 @@
       return t.closest('[data-ddid]');
     }
 
+    function pickOption(opt){
+      if(!cur||opt.getAttribute('aria-disabled')==='true')return;
+      var label=opt.getAttribute('data-dd-label')||opt.textContent;
+      if(opt.hasAttribute('data-dd-expand')){menuPath.push(label);render(cur,'');positionPopup();return;}
+      var el=cur,path=menuPath.concat([label]);close();setValue(el,label,path);close();
+    }
     document.addEventListener('click', function (e) {
+      if(e.target.closest('[data-dd-back]')&&cur){menuPath.pop();render(cur,'');positionPopup();return;}
       var opt = e.target.closest('[data-dd-opt]');
-      if (opt && cur) { setValue(cur, opt.textContent); close(); return; }
+      if (opt && cur) { pickOption(opt); return; }
       if (e.target.closest('.dd-popup')) return;
       var el = targetFor(e.target);
-      if (el && OPTS[el.getAttribute('data-ddid')] !== undefined) { if (cur === el) close(); else open(el, true); return; }
+      if (el) { if(disabled(el)){close();return;} if (cur === el) { if(e.target!==el || el.tagName!=='INPUT') close(); } else open(el, true); return; }
       close();
     }, true);
     document.addEventListener('input', function (e) {
       var el = e.target.closest && e.target.closest('[data-ddid]');
-      if (!el || el.tagName !== 'INPUT') return;
-      if (cur !== el) open(el, false); else render(el, el.value);
+      if (settingValue || !el || el.tagName !== 'INPUT' || disabled(el)) return;
+      if (cur !== el) open(el, false); else {render(el, el.value);positionPopup();}
     });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') { close(); return; }
+      if (e.key === 'Escape' || e.key==='Tab') { close(); return; }
+      if ((!pop || !cur) && (e.key==='ArrowDown'||e.key==='ArrowUp')) {var el=targetFor(e.target);if(el&&!disabled(el)){e.preventDefault();open(el,true);}}
       if (!pop || !cur) return;
       var list = items();
       if (e.key === 'ArrowDown') { e.preventDefault(); hi = Math.min(list.length - 1, hi + 1); paintHi(); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); hi = Math.max(0, hi - 1); paintHi(); }
       else if (e.key === 'Enter') {
         var pick = list[hi >= 0 ? hi : 0];
-        if (pick) { e.preventDefault(); setValue(cur, pick.textContent); close(); }
+        if (pick) { e.preventDefault(); pickOption(pick); }
       }
     });
+
+    /* ---------- captured conditional form states ---------- */
+    var GRAPHS=window.__PF_RECURSIVE||[], activeStates={};
+    GRAPHS.forEach(function(g){var n=g.nodes[0];if(n){Object.keys(n.opts||{}).forEach(function(id){OPTS[id]=n.opts[id];});Object.keys(n.hierarchy||{}).forEach(function(id){HIER[id]=n.hierarchy[id];});}});
+    function same(a,b){return JSON.stringify(a)===JSON.stringify(b);}
+    function scopeFor(el){return el.closest&&el.closest('[data-pf-scope]');}
+    function byKey(scope,key){return [].slice.call(scope.querySelectorAll('[data-pf-key]')).find(function(e){return e.getAttribute('data-pf-key')===key;});}
+    function copyValue(el){if(el.type==='radio'||el.type==='checkbox')return el.checked;if(el.tagName==='SELECT'&&el.multiple)return [].slice.call(el.selectedOptions).map(function(o){return o.value;});return el.value;}
+    function applyValue(el,v){if(el.type==='file'||el.type==='password')return;if(el.type==='radio'||el.type==='checkbox')el.checked=v;else if(el.tagName==='SELECT'&&el.multiple)[].slice.call(el.options).forEach(function(o){o.selected=v.indexOf(o.value)!==-1;});else if('value' in el&&v!==undefined)el.value=v;}
+    function meta(f){return JSON.stringify([f.type,f.disabled,f.required,f.options,f.optionValues]);}
+    function announce(scope,msg){var n=scope.querySelector('[data-pf-replay-status]');if(!n){n=document.createElement('div');n.setAttribute('data-pf-replay-status','');n.setAttribute('role','status');n.style.cssText='padding:8px;color:#765400;font:13px sans-serif';scope.prepend(n);}n.textContent=msg;}
+    function graphChange(el,value,path){
+      var scope=scopeFor(el),key=el.getAttribute('data-pf-key');if(!scope||!key)return;
+      var sid=scope.getAttribute('data-pf-scope'), graph=GRAPHS.find(function(g){return g.id===sid;});if(!graph||!graph.nodes.length)return;
+      var current=graph.nodes[activeStates[sid]||0], base=current, edge=null;
+      function matching(n){return n.edges.find(function(e){return e.key===key&&same(e.value,value)&&(!path||!e.path||same(e.path,path));});}
+      edge=matching(current);
+      // When an ancestor choice changes, return to the nearest captured ancestor, then follow its corresponding edge.
+      if(!edge){for(var i=current.path.length-1;i>=0;i--){var prefix=current.path.slice(0,i);var prior=graph.nodes.find(function(n){return same(n.path,prefix);});if(prior&&(edge=matching(prior))){base=prior;break;}}}
+      // A selection already represented by an ancestor state can restore that state (including initial placeholders).
+      var dest=edge&&edge.target!==null?graph.nodes[edge.target]:null, applyChoiceAfter=false;
+      if(edge&&edge.status==='no-observed-dependency'&&base!==current){dest=base;applyChoiceAfter=true;}
+      if(!edge){for(var j=current.path.length-1;j>=0;j--){var p=current.path.slice(0,j);var n=graph.nodes.find(function(x){return same(x.path,p);});var f=n&&n.fields.find(function(x){return x.key===key;});if(f&&same(f.selected,value)){dest=n;break;}}}
+      if(!dest){if(edge&&edge.status==='no-observed-dependency')return;if(edge&&edge.status!=='captured')announce(scope,'This branch was not fully captured ('+edge.status+').');else if(!edge&&current.path.some(function(c){return c.key===key;}))announce(scope,'No captured state for this selection.');return;}
+      if(dest===current)return;
+      close();
+      var oldByKey={}, priorFields={}, nextFields={};current.fields.forEach(function(f){priorFields[f.key]=f;});dest.fields.forEach(function(f){nextFields[f.key]=f;});
+      [].slice.call(scope.querySelectorAll('[data-pf-key]')).forEach(function(e){oldByKey[e.getAttribute('data-pf-key')]=e;});
+      var changed={};current.path.concat(dest.path).forEach(function(c){var a=current.path.find(function(x){return x.key===c.key;}),b=dest.path.find(function(x){return x.key===c.key;});if(!same(a,b))changed[c.key]=true;});changed[key]=true;
+      var template=document.createElement('template');template.innerHTML=dest.html;
+      [].slice.call(template.content.querySelectorAll('[data-pf-key]')).forEach(function(e){var k=e.getAttribute('data-pf-key'),old=oldByKey[k],prev=priorFields[k],next=nextFields[k];if(!next)return;if(next.type==='dropdown'&&next.selected!==undefined&&e.tagName==='INPUT'&&(changed[k]||!old||!prev||meta(prev)!==meta(next))){e.value=next.selected;}if(!old||!prev||changed[k]||meta(prev)!==meta(next))return;
+        if(old.type==='file'){e.replaceWith(old);return;}
+        if(next.type==='dropdown'){var oldCtl=old.closest('[class*="control"]'),newCtl=e.closest('[class*="control"]');if(oldCtl&&newCtl){var ov=oldCtl.querySelector('[class*="single-value"],[class*="singleValue"]'),nv=newCtl.querySelector('[class*="single-value"],[class*="singleValue"]');if(ov){if(nv)nv.replaceWith(ov.cloneNode(true));else e.parentNode.insertBefore(ov.cloneNode(true),e);var ph=newCtl.querySelector('[class*="placeholder"]');if(ph)ph.style.display='none';}}}
+        applyValue(e,copyValue(old));
+      });
+      Object.keys(dest.opts||{}).forEach(function(id){OPTS[id]=dest.opts[id];delete HIER[id];});Object.keys(dest.hierarchy||{}).forEach(function(id){HIER[id]=dest.hierarchy[id];});
+      scope.replaceChildren(template.content);activeStates[sid]=dest.id;
+      if(applyChoiceAfter){var picked=byKey(scope,key);if(picked){if(picked.hasAttribute('data-ddid')){if('value' in picked)picked.value=value;else picked.textContent=value;var ctl=picked.closest('[class*="control"]');var sv=ctl&&ctl.querySelector('[class*="single-value"]');if(sv)sv.textContent=value;}else if(picked.tagName==='SELECT'&&picked.multiple){var vs=copyValue(picked);applyValue(picked,vs.indexOf(value)>=0?vs.filter(function(v){return v!==value;}):vs.concat([value]));}else applyValue(picked,value);}}
+    }
+    document.addEventListener('pf-choice',function(e){if(e.target.hasAttribute('data-pf-key'))graphChange(e.target,e.detail.value,e.detail.path);});
+    document.addEventListener('change',function(e){var el=e.target;if(!el.hasAttribute||!el.hasAttribute('data-pf-key')||el.hasAttribute('data-ddid'))return;if(el.tagName==='SELECT'&&el.multiple){var scope=scopeFor(el),g=scope&&GRAPHS.find(function(x){return x.id===scope.getAttribute('data-pf-scope');});var state=g&&g.nodes[activeStates[g.id]||0],f=state&&state.fields.find(function(x){return x.key===el.getAttribute('data-pf-key');});var before=f&&f.selected||[],after=copyValue(el);var diff=before.concat(after).filter(function(v){return before.indexOf(v)===-1||after.indexOf(v)===-1;});if(diff.length===1)graphChange(el,diff[0]);else if(diff.length>1)announce(scope,'Multiple selection changes: this combination may not have been captured.');}else if(el.tagName==='SELECT'||el.type==='radio'||el.type==='checkbox')graphChange(el,copyValue(el));});
 
     /* ---------- recorded menus: language switchers, hover menus, FAQ buttons ---------- */
     var TOG = window.__DD_TOGGLES || [], openT = null;
@@ -1078,6 +1863,7 @@
       return t.changes.some(function (c) { var el = byM(c.el); return el && el.contains(node); });
     }
     document.addEventListener('click', function (e) {
+      if(e.target.closest('[data-ddwrap],[data-ddid],.dd-popup')) {if(openT&&openT.mode==='click')setTog(openT,false);return;}
       var hit = null;
       TOG.forEach(function (t) { if (!hit && t.mode === 'click') { var tr = byM(t.trig); if (tr && tr.contains(e.target)) hit = t; } });
       if (hit) {
@@ -1172,6 +1958,13 @@
     '.btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}',
     '.ok{color:#17784c;font-weight:600;margin:0 0 10px}',
     '.pill{all:unset;cursor:pointer;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #c9d3dd;border-radius:99px;padding:6px 14px 6px 6px;box-shadow:0 8px 24px rgba(14,27,44,.3);font:600 13px/1 system-ui,sans-serif;color:#0e1b2c}',
+    '#review-list{list-style:none;margin:0 0 12px;padding:6px 10px;background:#fff;border:1px solid #c9d3dd;border-radius:8px;max-height:196px;overflow:auto}',
+    '#review-list label{display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer;font-size:12.5px}',
+    '#review-list input{margin:0;accent-color:#2a55f5}',
+    '#review-list em{margin-left:auto;font-style:normal;font-size:11px;color:#8a5a00;background:#fff1d4;border-radius:99px;padding:1px 8px;white-space:nowrap}',
+    '#review-list em.soft{color:#4a5b70;background:#e9eef3}',
+    '.act{margin:0 0 12px;padding:8px 10px;border-radius:8px;background:#e8f0fe;border:1px solid #bfd0fb;color:#1b3a9a;font-size:12px}',
+    '.act ul{margin:5px 0 0;padding-left:16px;font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#23408f;word-break:break-all}',
     '@media (prefers-reduced-motion:reduce){.bar i{transition:none}}',
   ].join('');
 
@@ -1190,12 +1983,18 @@
           '<label><input type="checkbox" id="o-iframes"> Include iframes</label>' +
           '<label><input type="checkbox" id="o-images"> Embed images</label>' +
           '<label><input type="checkbox" id="o-fonts"> Embed fonts</label>' +
+          '<label title="Explore selections and conditional fields; potentially slow. Read-only network guard for selection changes."><input type="checkbox" id="o-recursive"> Deep form exploration</label>' +
+          '<label title="Explore combinations of independent choices as well; may grow exponentially."><input type="checkbox" id="o-combinations"> Explore combinations (very slow)</label>' +
+          '<label title="Allow page POST requests during deep exploration (may write data). Only enable on trusted forms."><input type="checkbox" id="o-branchpost"> Allow POST in deep mode</label>' +
           '<label title="Types a-z into empty type-ahead dropdowns. Slow."><input type="checkbox" id="o-typeahead"> Probe type-ahead (slow)</label>' +
           '<label title="Do not copy what you typed into the form"><input type="checkbox" id="o-redact"> Redact my answers</label>' +
+          '<label title="Before clicking, you tick which menus PageFossil may open"><input type="checkbox" id="o-review"> Review menus first</label>' +
+          '<label title="Answer confirm / alert / prompt with no and stop pop-up windows while clicking"><input type="checkbox" id="o-dialogs"> Block dialogs</label>' +
         '</div>' +
         '<label class="row">Output <select id="o-output"><option value="zip">ZIP: page + JSON + CSV</option><option value="html">Single HTML file</option></select></label>' +
+        '<label class="row" title="The page\'s own code runs when PageFossil clicks. This limits what it can send.">While clicking <select id="o-net"><option value="writes">Block write requests</option><option value="strict">Read-only (allow only GET)</option><option value="off">Allow everything</option></select></label>' +
         '<button class="primary" id="go">Capture this page</button>' +
-        '<p class="hint">Nothing leaves your browser. The file is built on this device.</p>' +
+        '<p class="hint">PageFossil uploads nothing; the file is built on this device. While it clicks, the page\'s own code still runs, so it blocks write requests and dialogs (settings above).</p>' +
       '</section>' +
 
       '<section id="view-run" hidden>' +
@@ -1205,10 +2004,18 @@
         '<button class="sec" id="cancel" style="width:100%">Cancel</button>' +
       '</section>' +
 
+      '<section id="view-review" hidden>' +
+        '<p class="lead"><b>Which menus may PageFossil click?</b> It clicks each ticked item to see what opens. Untick anything that could change data.</p>' +
+        '<ul id="review-list"></ul>' +
+        '<button class="primary" id="review-go">Click the ticked menus</button>' +
+        '<div class="btns"><button class="sec" id="review-skip">Skip menu recording</button><button class="sec" id="review-cancel">Cancel</button></div>' +
+      '</section>' +
+
       '<section id="view-done" hidden>' +
         '<p class="ok" id="doneline">Captured.</p>' +
         '<div class="stats" id="stats"></div>' +
         '<div class="warn" id="warns" hidden></div>' +
+        '<div class="act" id="activity"></div>' +
         '<button class="primary" id="dl">Download</button>' +
         '<div class="btns">' +
           '<button class="sec" id="dl-html">HTML only</button>' +
@@ -1245,18 +2052,26 @@
     $('o-iframes').checked = !!base.includeIframes;
     $('o-images').checked = !!base.inlineImages;
     $('o-fonts').checked = !!base.inlineFonts;
+    $('o-recursive').checked = root.PAGEFOSSIL_CONFIG?.recursiveForms !== false;
+    $('o-combinations').checked = !!base.recursiveCombinations;
+    $('o-branchpost').checked = !!base.recursiveAllowPost;
     $('o-typeahead').checked = !!base.typeaheadProbe;
     $('o-redact').checked = !!base.redactValues;
     $('o-output').value = base.output === 'html' ? 'html' : 'zip';
+    $('o-dialogs').checked = base.blockDialogs !== false;
+    $('o-net').value = ['writes', 'strict', 'off'].indexOf(base.guardNetwork) > -1 ? base.guardNetwork : 'writes';
+    $('o-review').checked = (root.PAGEFOSSIL_CONFIG && 'reviewCandidates' in root.PAGEFOSSIL_CONFIG) ? !!root.PAGEFOSSIL_CONFIG.reviewCandidates : true;   // on by default in the panel
 
     const readOpts = () => ({
       recordToggles: $('o-menus').checked, includeIframes: $('o-iframes').checked,
       inlineImages: $('o-images').checked, inlineFonts: $('o-fonts').checked,
+      recursiveForms: $('o-recursive').checked, recursiveCombinations: $('o-combinations').checked, recursiveAllowPost: $('o-branchpost').checked,
       typeaheadProbe: $('o-typeahead').checked, redactValues: $('o-redact').checked,
       output: $('o-output').value,
+      guardNetwork: $('o-net').value, blockDialogs: $('o-dialogs').checked, reviewCandidates: $('o-review').checked,
     });
 
-    const views = ['idle', 'run', 'done', 'err'];
+    const views = ['idle', 'run', 'review', 'done', 'err'];
     const view = name => views.forEach(v => { $('view-' + v).hidden = v !== name; });
     const setBar = f => { $('bar').style.width = Math.round(f * 100) + '%'; };
     const addLog = m => {
@@ -1267,6 +2082,38 @@
     };
 
     let lastResult = null, lastCfg = null, busy = false;
+
+    // Called by the engine with the menus it would click; resolves with the ids you left ticked.
+    const review = items => new Promise(resolve => {
+      const ul = $('review-list'); ul.innerHTML = '';
+      items.forEach(it => {
+        const li = document.createElement('li'), lab = document.createElement('label'), cb = document.createElement('input'), name = document.createElement('span');
+        cb.type = 'checkbox'; cb.checked = !it.risky; cb.dataset.id = it.id; name.textContent = it.label;
+        lab.appendChild(cb); lab.appendChild(name);
+        if (it.risky || it.weak) { const tag = document.createElement('em'); if (!it.risky) tag.className = 'soft'; tag.textContent = it.risky ? 'looks like an action' : 'guessed menu'; lab.appendChild(tag); }
+        li.appendChild(lab); ul.appendChild(li);
+      });
+      const finish = ids => { view('run'); resolve(ids); };
+      $('review-go').onclick = () => finish([].slice.call(ul.querySelectorAll('input:checked')).map(c => +c.dataset.id));
+      $('review-skip').onclick = () => finish([]);
+      $('review-cancel').onclick = () => { cancel(); finish([]); };
+      view('review');
+    });
+
+    function showActivity(a) {
+      const box = $('activity'); box.innerHTML = '';
+      const h = document.createElement('b'); h.textContent = 'Activity while PageFossil clicked'; box.appendChild(h);
+      const p = document.createElement('div');
+      if (!a.total && !a.dialogs.length) p.textContent = 'The page made no requests and opened no dialogs.';
+      else p.textContent = 'The page made ' + a.total + ' request(s): ' + a.reads + ' read(s)' + (a.writesAllowed ? ', ' + a.writesAllowed + ' write(s) let through' : '') +
+        (a.blocked ? ', ' + a.blocked + ' blocked' : '') + (a.dialogs.length ? '. ' + a.dialogs.length + ' dialog(s) stopped' : '') + '.';
+      box.appendChild(p);
+      const rows = [];
+      a.blockedRequests.slice(0, 3).forEach(r => rows.push('blocked  ' + r.request + (r.times > 1 ? ' x' + r.times : '')));
+      a.allowedWrites.slice(0, 3).forEach(r => rows.push('allowed  ' + r.request + (r.times > 1 ? ' x' + r.times : '')));
+      a.dialogs.slice(0, 2).forEach(d => rows.push('stopped  ' + d.type + ': ' + d.message));
+      if (rows.length) { const ul = document.createElement('ul'); rows.forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); }); box.appendChild(ul); }
+    }
 
     function showDone(res, cfg) {
       const s = res.stats;
@@ -1287,6 +2134,7 @@
         if (res.warnings.length > 5) { const li = document.createElement('li'); li.textContent = '+ ' + (res.warnings.length - 5) + ' more in the browser console'; ul.appendChild(li); }
         w.appendChild(ul);
       } else { w.hidden = true; }
+      showActivity(res.activity);
       $('dl').textContent = cfg.output === 'html' ? 'Download page (.html)' : 'Download bundle (.zip)';
       view('done');
     }
@@ -1296,7 +2144,7 @@
       busy = true; lastCfg = readOpts();
       $('log').innerHTML = ''; setBar(0); $('phase').textContent = 'Starting\u2026'; view('run');
       try {
-        const res = await run(lastCfg, { log: addLog, progress: (f, l) => { setBar(f); if (l) $('phase').textContent = l; } });
+        const res = await run(lastCfg, { review: review, log: addLog, progress: (f, l) => { setBar(f); if (l) $('phase').textContent = l; } });
         lastResult = res; showDone(res, lastCfg);
         if (lastCfg.autoDownload !== false && base.autoDownload !== false) { try { saveResult(res, lastCfg.output); } catch (e) {} }
       } catch (e) {
@@ -1341,6 +2189,28 @@
 
   const safeName = s => (String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'page');
 
+  // Summarise what the page itself did while PageFossil was clicking (so you can see it, not trust it).
+  function summarizeActivity(ctx) {
+    const isRead = m => !!READ_METHODS[m];
+    const group = list => {
+      const m = new Map();
+      list.forEach(r => { const k = r.method + ' ' + r.url; m.set(k, (m.get(k) || 0) + 1); });
+      return [...m.entries()].slice(0, 40).map(([k, n]) => ({ request: k, times: n }));
+    };
+    const reqs = ctx.activity.requests;
+    const blocked = reqs.filter(r => r.blocked), writes = reqs.filter(r => !r.blocked && !isRead(r.method));
+    return {
+      network: ctx.cfg.guardNetwork, dialogsBlocked: !!ctx.cfg.blockDialogs,
+      total: reqs.length,
+      reads: reqs.filter(r => !r.blocked && isRead(r.method)).length,
+      writesAllowed: writes.length,
+      blocked: blocked.length,
+      blockedRequests: group(blocked),
+      allowedWrites: group(writes),
+      dialogs: ctx.activity.dialogs.slice(0, 40),
+    };
+  }
+
   async function run(options, hooks) {
     const cfg = Object.assign({}, DEFAULTS, profileConfig(), root.PAGEFOSSIL_CONFIG || {}, options || {});
     const ctx = makeCtx(cfg, hooks);
@@ -1353,27 +2223,42 @@
       ctx.progress(0.97, 'Packaging');
 
       const fields = ctx.fields;
+      // Preserve context-specific variants; do not flatten dependent lists into misleading global options.
+      for (const report of ctx.recursive) for (const scope of report.scopes) {
+        const base = new Map((scope.nodes[0]?.fields||[]).map(f=>[f.key,JSON.stringify([f.options,f.optionValues,f.required,f.disabled,f.type])]));
+        const seen = new Set();
+        for(const state of scope.nodes.slice(1)) for(const f of state.fields){
+          const sig=JSON.stringify([f.options,f.optionValues,f.required,f.disabled,f.type]);
+          if(base.get(f.key)===sig)continue;
+          const k=JSON.stringify([state.path,f.key,sig]); if(seen.has(k))continue;seen.add(k);
+          fields.push({index:0,frame:scope.frame,section:f.section,label:f.label,type:f.type,required:f.required,name:f.name,id:f.id,placeholder:f.placeholder,options:f.options,optionValues:f.optionValues,conditions:state.path,conditional:true,disabled:f.disabled,optionCapture:f.optionCapture});
+        }
+      }
+      const recursive = ctx.recursive.map(r=>({...r,scopes:r.scopes.map(s=>({...s,nodes:s.nodes.map(({html,...n})=>n)}))}));
       fields.forEach((f, i) => { f.index = i + 1; });
       ctx.stats.fields = fields.length;
 
       const dropdowns = {};
       fields.filter(f => f.options && f.options.length).forEach(f => {
         let k = f.label || f.id || f.name || ('field ' + f.index);
+        if(f.conditional) k += ' [' + f.conditions.map(c=>(c.label||c.key)+' = '+c.value).join(' > ') + ']';
         if (dropdowns[k]) k += ' (#' + f.index + ')';
         dropdowns[k] = f.options;
       });
 
+      const activity = summarizeActivity(ctx);
       const schema = {
         tool: 'PageFossil', version: VERSION,
         page: { url: root.location.href, title: document.title, capturedAt: new Date().toISOString() },
-        stats: ctx.stats, warnings: ctx.warnings, fields: fields,
+        stats: ctx.stats, warnings: ctx.warnings, activity: activity, fields: fields, recursive: recursive,
       };
       const res = {
-        html: html, schema: schema, csv: fieldsToCsv(fields), dropdowns: dropdowns,
+        html: html, schema: schema, csv: fieldsToCsv(fields), dropdowns: dropdowns, activity: activity,
         stats: ctx.stats, warnings: ctx.warnings, baseName: safeName(document.title || root.location.hostname),
         seconds: Math.round((Date.now() - t0) / 100) / 10,
       };
       ctx.progress(1, 'Done');
+      if (activity.blocked || activity.dialogs.length) ctx.log('Guard: blocked ' + activity.blocked + ' write request(s) and ' + activity.dialogs.length + ' dialog(s) the page tried to open');
       ctx.log('Done in ' + res.seconds + 's: ' + ctx.stats.dropdowns + ' dropdowns, ' + ctx.stats.options + ' options, ' +
               ctx.stats.fields + ' fields, ' + ctx.stats.toggles + ' menus, ' + Math.round(html.length / 1024) + ' KB');
       return res;
@@ -1387,11 +2272,12 @@
 
   /* ---------- packaging ---------- */
   const README_TXT = [
-    'Saved with PageFossil - https://github.com/abhishek6966/pagefossil',
+    'Saved with PageFossil - https://github.com/YOUR_USERNAME/pagefossil',
     '',
     'page.html          The page as one file. Open it in any browser; dropdowns, menus and popups work offline.',
-    'form-fields.json   Every form field: label, type, required, name/id and the complete list of options.',
+    'form-fields.json   Observed form fields: label, type, required, name/id, captured options and coverage.',
     'form-fields.csv    The same field list for Excel / Google Sheets.',
+    'form-dependencies.json (deep mode)  Conditional states, nested menu paths, coverage warnings and selection outcomes.',
     'dropdowns.json     Just the dropdowns: { "Field label": ["option 1", "option 2", ...] }',
     '',
   ].join('\r\n');
@@ -1403,6 +2289,7 @@
       { name: dir + 'form-fields.json', data: JSON.stringify(res.schema, null, 2) },
       { name: dir + 'form-fields.csv', data: res.csv },
       { name: dir + 'dropdowns.json', data: JSON.stringify(res.dropdowns, null, 2) },
+      ...(res.schema.recursive?.length ? [{name: dir + 'form-dependencies.json',data: JSON.stringify(res.schema.recursive,null,2)}] : []),
       { name: dir + 'README.txt', data: README_TXT },
     ];
   }
@@ -1443,7 +2330,7 @@
     toZip: toZip,
     zipBase64: zipBase64,
     save: saveResult,
-    util: { makeZip: makeZip, crc32: crc32, toCsv: toCsv, fieldsToCsv: fieldsToCsv },
+    util: { makeZip: makeZip, crc32: crc32, toCsv: toCsv, fieldsToCsv: fieldsToCsv, looksLikeAction: looksLikeAction },
   };
 
   // Opens the control panel. Set window.__PAGEFOSSIL_NO_UI = true before loading to use the API only.

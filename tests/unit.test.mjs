@@ -72,3 +72,21 @@ test('fieldsToCsv lists options joined with a pipe', () => {
   assert.ok(csv.includes('"France | Spain"'));
   assert.ok(csv.includes('"yes"'));
 });
+
+test('looksLikeAction flags buttons that DO something, not menus', () => {
+  const el = (label, type) => ({ getAttribute: n => (n === 'aria-label' ? label : n === 'type' ? (type || null) : null), innerText: '', textContent: '' });
+  const { looksLikeAction } = util;
+  for (const label of ['Close case', 'Delete', 'Save changes', 'Sign out', 'Log out', 'Run report', 'Start', 'Submit application', 'Approve', 'Merge pull request', 'Refresh'])
+    assert.equal(looksLikeAction(el(label)), true, label);
+  for (const label of ['Help', 'English', 'Language', 'Menu', 'More', 'Filters', 'Sort by', 'Options', 'Settings', 'Actions'])
+    assert.equal(looksLikeAction(el(label)), false, label);
+  assert.equal(looksLikeAction(el('Go', 'submit')), true, 'type=submit is always an action');
+  assert.equal(looksLikeAction(null), false);
+});
+
+test('safe defaults', () => {
+  assert.equal(defaults.guardNetwork, 'writes');
+  assert.equal(defaults.blockDialogs, true);
+  assert.equal(defaults.reviewCandidates, false);
+  assert.deepEqual(defaults.excludeSelectors, []);
+});

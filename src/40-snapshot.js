@@ -26,7 +26,7 @@
   }
 
   // Gather every stylesheet as text. Sheets we are not allowed to read are fetched; as a last resort they stay as <link>.
-  async function collectCss(doc, baseUrl) {
+  async function collectCss(doc, baseUrl, ctx) {
     let css = '';
     const extra = [];
     const wrap = (sheet, text) => {
@@ -40,7 +40,7 @@
         css += wrap(sheet, fixUrls([...sheet.cssRules].map(r => r.cssText).join('\n'), base));
       } catch (e) {
         if (sheet.href) {
-          try { css += wrap(sheet, fixUrls(await (await fetch(sheet.href)).text(), sheet.href)); }
+          try { css += wrap(sheet, fixUrls(await (await ctx.nativeFetch(sheet.href)).text(), sheet.href)); }
           catch (e2) { extra.push(sheet.href); }
         }
       }
@@ -88,6 +88,7 @@
 
     /* 2. clone, then immediately clean our tags off the live page */
     const clone = doc.documentElement.cloneNode(true);
+    const closeClone = eng.planClosedSnapshot(doc.documentElement, clone);
     [liveInputs, liveImgs, liveCanvas, liveFrames].forEach(list => list.forEach(e => {
       e.removeAttribute('data-pv-i'); e.removeAttribute('data-pv-g'); e.removeAttribute('data-pv-c'); e.removeAttribute('data-pv-f');
     }));
@@ -95,6 +96,7 @@
 
     /* 3. open shadow roots */
     if (cfg.shadowDom) copyShadow(doc.documentElement, clone, ctx);
+    closeClone();
 
     /* 4. remove what must not be in the copy */
     clone.querySelectorAll('script, noscript, base, link[rel="preload"], link[rel="modulepreload"], link[rel="prefetch"], meta[http-equiv="Content-Security-Policy"]').forEach(e => e.remove());
@@ -199,7 +201,7 @@
 
     /* 10. CSS, with fonts embedded */
     if (depth === 0) ctx.progress(0.8, 'Inlining styles');
-    const cssInfo = await collectCss(doc, baseUrl);
+    const cssInfo = await collectCss(doc, baseUrl, ctx);
     const css = await inlineCssAssets(cssInfo.css, ctx);
     clone.querySelectorAll('style, link[rel="stylesheet"]').forEach(e => e.remove());
 
@@ -216,7 +218,7 @@
     head.appendChild(style);
 
     const optsScript = cd.createElement('script');
-    optsScript.textContent = 'window.__DD_OPTS=' + jsonForScript(eng.optsMap) + ';window.__DD_TOGGLES=' + jsonForScript(eng.toggles) + ';';
+    optsScript.textContent = 'window.__DD_OPTS=' + jsonForScript(eng.optsMap) + ';window.__DD_STYLE=' + jsonForScript(eng.menuStyles) + ';window.__DD_TOGGLES=' + jsonForScript(eng.toggles) + ';window.__DD_HIERARCHY=' + jsonForScript(eng.hierarchy) + ';window.__PF_RECURSIVE=' + jsonForScript(eng.recursive ? eng.recursive.scopes : []) + ';';
     const behavior = cd.createElement('script');
     behavior.textContent = '(' + behaviorFn.toString() + ')();';
     const body = clone.querySelector('body') || clone;
@@ -239,9 +241,16 @@
     if (isMain) ctx.progress(0.02, 'Preparing');
     await eng.prepare();
     await eng.captureDropdowns(0.05, 0.40);
+    if (cfg.recursiveForms) {
+      if(isMain) ctx.progress(0.40,'Exploring dependent fields');
+      const report = await exploreForms(doc,win,ctx,eng,frameName);
+      ctx.recursive.push(report);
+    }
     if (cfg.recordToggles) await eng.recordToggles(0.40, 0.58); else ctx.log('Menu recording is off');
 
-    const fields = extractSchema(doc, eng.optsMap, frameName, cfg.redactValues);
+    // Even if the site ignores synthetic Escape/blur, the clone is cleaned independently.
+    await eng.closeAll();
+    const fields = extractSchema(doc, eng.optsMap, frameName, cfg.redactValues, eng.captureInfo);
     fields.filter(f => f.type === 'dropdown' && !f.optionsCaptured).forEach(f => {
       ctx.stats.dropdownsEmpty++;
       ctx.warn('No options captured for "' + (f.label || f.id || 'unnamed dropdown') + '" (disabled, depends on another field, or loads as you type)');

@@ -1,4 +1,4 @@
-// Replaces the abhishek6966 placeholder everywhere with your GitHub name.
+// Replaces the YOUR_USERNAME placeholder everywhere with your GitHub name.
 //   npm run set-repo -- octocat
 import { readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, join, extname } from 'node:path';
@@ -19,9 +19,9 @@ let files = 0, hits = 0;
     if (statSync(p).isDirectory()) { walk(p); continue; }
     if (!TEXT.has(extname(f)) && f !== 'LICENSE') continue;
     const s = readFileSync(p, 'utf8');
-    if (!s.includes('abhishek6966')) continue;
-    writeFileSync(p, s.replaceAll('abhishek6966', name));
-    files++; hits += s.split('abhishek6966').length - 1;
+    if (!s.includes('YOUR_USERNAME')) continue;
+    writeFileSync(p, s.replaceAll('YOUR_USERNAME', name));
+    files++; hits += s.split('YOUR_USERNAME').length - 1;
   }
 })(root);
 console.log(`Replaced ${hits} placeholder(s) in ${files} file(s). Now run: npm run build`);
