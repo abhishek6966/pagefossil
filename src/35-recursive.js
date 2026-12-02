@@ -2,7 +2,7 @@
      Each captured state owns its exact option lists and sanitized offline form fragment. */
   async function exploreForms(doc, win, ctx, eng, frame) {
     const cfg = ctx.cfg, started = Date.now(), scopes = [], notes = new Set();
-    let attempts = 0, serial = 0, stopped = false, totalBytes = 0, reused = 0;
+    let attempts = 0, serial = 0, stopped = false, totalBytes = 0, reused = 0, rescanned = 0, uncertainReuse = false;
     const previousStage = ctx.stageDeadline;
     ctx.stageDeadline = Math.min(previousStage, started + cfg.recursiveMaxMs);
     const baseOpts = eng.optsMap, baseInfo = Object.assign({}, eng.captureInfo), initialCaptures = [];
@@ -71,7 +71,7 @@
           notify('Offline state changes in forms with file inputs or iframes may require reattaching files; embedded frames are captured separately.');
         }
         const sid = 'pf-scope-' + (++serial); scope.setAttribute('data-pf-scope', sid);
-        const keyToId = new Map(), nodes = [], issues = [], cache = new Map();
+        const keyToId = new Map(), nodes = [], issues = [];
         function tag() {
           const seen = new Map();
           return controls(scope).map(e => {
@@ -102,15 +102,15 @@
           }
           return [];
         }
-        async function describe(initial, path, prior, reuse, selectedKey) {
+        async function describe(initial, path, prior, reuse, selectedKey, dirtyKeys = null) {
           const fields=[], opts={}, hierarchy={};
           for (const x of tag()) {
             const e=x.e, dd=e.getAttribute('data-ddid'); let options=[], optionValues=[], status='native', tree=null;
             if (x.type==='dropdown') {
-              const prev = prior?.fields.find(f => f.key === x.key && f.dropdownId === dd && (reuse || (!cfg.recursiveVerifyAll && !cfg.recursiveCombinations && x.key===selectedKey && (f.optionCapture==='search-probed'||prior.hierarchy[dd]))));
+              const prev = prior?.fields.find(f => f.key === x.key && f.dropdownId === dd && f.disabled === !enabled(e) && (reuse || (!cfg.recursiveVerifyAll && !cfg.recursiveCombinations && dirtyKeys && !dirtyKeys.has(x.key))));
               if (prev) { options=prev.options; status=prev.optionCapture; tree=prior.hierarchy[dd]||null; if(tree)hierarchy[dd]=tree; reused++; }
-              else if (initial && Object.prototype.hasOwnProperty.call(baseOpts,dd)) { options=baseOpts[dd]; status=baseInfo[dd]?.status||'observed-end'; }
-              else if (enabled(e) && budget(true)) { const r=await eng.captureContext(e,dd); options=r.options; status=r.status; }
+              else if (initial && (Object.prototype.hasOwnProperty.call(baseOpts,dd) || baseInfo[dd]?.reason==='empty-or-search-required')) { options=baseOpts[dd]||[]; status=baseInfo[dd]?.status||'observed-end'; }
+              else if (enabled(e) && budget(true)) { rescanned++; const r=await eng.captureContext(e,dd); options=r.options; status=r.status; }
               else status=enabled(e)?'partial':'disabled';
               // Probe explicitly hierarchical controls even if their root capture looked flat.
               if (!prev && enabled(e) && budget(true) && (e.getAttribute('aria-haspopup')==='tree' || eng.captureInfo[dd]?.hasHierarchy || e.getAttribute('aria-haspopup')==='menu')) {
@@ -196,22 +196,46 @@
               if(f.type!=='select-multiple'&&same(selected(live),ch.value))continue;
               if(f.type==='dropdown' && live.e.tagName!=='INPUT' && !f.choices.some(c=>c.value===selected(live)) && !eng.clearControl(live.e)) { notify('Skipped non-reversible custom choice '+f.label+' (no clear control).'); break; }
               const saved=original(node), baseline=liveSignature(); attempts++;
+              // Cache lists by field in the current parent state, not by the entire form.
+              // Capture element identity and each owned list, even if currently hidden.
+              const tracked = tag().filter(x=>x.type==='dropdown').map(x=>({ ...x,
+                wrap:x.e.closest('[class*="control"], [class*="field-wrapper"], [data-field], .field')||(x.e.parentElement?.querySelectorAll(SEL).length===1?x.e.parentElement:x.e),
+                owned:(['aria-controls','aria-owns'].flatMap(a=>(x.e.getAttribute(a)||'').split(/\s+/)).filter(Boolean).map(id=>doc.getElementById(id)).filter(Boolean)),
+                sig:JSON.stringify([enabled(x.e),x.e.getAttribute('placeholder'),x.e.getAttribute('aria-autocomplete'),x.e.getAttribute('aria-haspopup')])
+              }));
+              const dirtyKeys=new Set();
               const beforeRequests=ctx.activity.requests.length;
               let externalChange=false;
               const anchor=live.e.closest('[class*="control"]')||live.e;
               const relevant = r => {
-                if (/^data-(?:pf|dd)/.test(r.attributeName||'')) return false;
+                const attr=r.attributeName||'';
+                if (/^data-(?:pf|dd)/.test(attr)||/^(aria-expanded|aria-activedescendant|aria-selected|aria-focused|tabindex|style)$/.test(attr)) return false;
                 const el=r.target.nodeType===1?r.target:r.target.parentElement;
-                if(!el || anchor.contains(el) || el.closest('[data-pagefossil-ui],[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]')) return false;
-                // Menu portal mount/unmount itself is not a form dependency.
+                if(!el || el.closest('[data-pagefossil-ui]')) return false;
+                let touched=false;
+                for(const t of tracked){
+                  // Selected value/focus changes do not invalidate the selected catalog.
+                  // A real submenu is detected by selectContext's dedicated traversal.
+                  const owned=t.owned.some(l=>l.contains(el));
+                  if(t.key===f.key && !owned)continue;
+                  if(owned && t.key===f.key && (r.type==='attributes'||!t.owned.some(l=>l.isConnected && l.contains(el))))continue;
+                  if(t.key===f.key && el.closest('[role="listbox"],[role="tree"],[role="menu"],[class*="__menu"],[class*="-menu"]'))continue;
+                  if(owned || (t.wrap?.contains(el) && !anchor.contains(el))) {
+                    if(attr==='class' && !owned)continue;
+                    dirtyKeys.add(t.key);touched=true;
+                  }
+                }
+                if(touched)return true;
+                if(anchor.contains(el)||el.closest('[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]'))return false;
                 if(r.type==='childList') {
                   const items=[...r.addedNodes,...r.removedNodes].filter(n=>n.nodeType===1);
-                  if(items.length && items.every(n=>n.matches('[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]'))) return false;
+                  if(items.length && items.every(n=>n.matches('[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]')))return false;
                 }
                 return true;
               };
-              const watcher=new win.MutationObserver(rs=>{if(rs.some(relevant))externalChange=true;});
+              const watcher=new win.MutationObserver(rs=>{for(const r of rs)if(relevant(r))externalChange=true;});
               watcher.observe(scope,{subtree:true,childList:true,attributes:true,characterData:true});
+              for(const t of tracked)for(const list of t.owned)if(!scope.contains(list))watcher.observe(list,{subtree:true,childList:true,attributes:true,characterData:true});
               ctx.log('  branch '+attempts+': '+(f.label||f.key)+' → '+ch.label);
               if(!frame)ctx.progress(0.40+0.12*Math.min(1,(Date.now()-started)/Math.max(1,cfg.recursiveMaxMs)), 'Exploring branch '+attempts+' · '+(f.label||f.key));
               const edge={key:f.key,value:ch.value,label:ch.label,path:ch.path||undefined,target:null,status:'unverified'}; node.edges.push(edge);
@@ -231,11 +255,19 @@
                   dependencyFound=true; edge.status='submenu'; continue;
                 }
                 if(!await settle(scope)){edge.status='loading-timeout';continue;}
-                // Capture every currently visible custom field in context, since its remote choices may change without DOM mutation.
-                if(watcher.takeRecords().some(relevant))externalChange=true;
-                const unchanged = liveSignature()===baseline && !externalChange && ctx.activity.requests.length===beforeRequests;
-                const reuse = unchanged && !cfg.recursiveCombinations && !cfg.recursiveVerifyAll;
-                const d=await describe(false,[...node.path, {key:f.key,label:f.label,value:ch.value,optionPath:ch.path}],node,reuse,f.key);
+                for(const r of watcher.takeRecords())if(relevant(r))externalChange=true;
+                watcher.disconnect(); // subsequent scans must not dirty other catalogs
+                const nowFields=tag();
+                for(const t of tracked){const x=nowFields.find(x=>x.key===t.key);if(!x||x.e!==t.e||JSON.stringify([enabled(x.e),x.e.getAttribute('placeholder'),x.e.getAttribute('aria-autocomplete'),x.e.getAttribute('aria-haspopup')])!==t.sig)dirtyKeys.add(t.key);}
+                const requests=ctx.activity.requests.length!==beforeRequests;
+                const unchanged = liveSignature()===baseline && !externalChange && !requests;
+                const reuse = unchanged && !cfg.recursiveCombinations && !cfg.recursiveVerifyAll && !dirtyKeys.size;
+                // Quick mode uses observable field-local invalidation. A server-only
+                // dependency with no DOM evidence cannot be verified without rescanning.
+                // Balanced retains a conservative fallback for observed network activity.
+                const targeted = !cfg.recursiveVerifyAll && !cfg.recursiveCombinations && (cfg.quickCapture || !requests);
+                if(targeted && (externalChange||requests))uncertainReuse=true;
+                const d=await describe(false,[...node.path, {key:f.key,label:f.label,value:ch.value,optionPath:ch.path}],node,reuse,f.key,targeted?dirtyKeys:null);
                 if(!budget(true)){edge.status='budget-partial'; if(signature(d)!==signature(node)){const path=[...node.path,{key:f.key,label:f.label,value:ch.value,optionPath:ch.path}]; child=addNode(d,path);edge.target=child.id;} continue;}
                 const changed=signature(d)!==signature(node);
                 if(changed||cfg.recursiveCombinations){
@@ -279,8 +311,8 @@
       initialCaptures.forEach(x=>eng.mergeInitial(x.id,x.options,x.info));
     }
     if(ctx.activity.requests.filter(r=>r.blocked).length>beforeBlocked)notify('The read-only guard blocked page requests; remote options may be incomplete.');
-    if(reused)notify('Previously captured custom lists reused in stable contexts or after selecting known nested/search results; hidden or server-only dependencies may be incomplete. Enable full verification for a slower re-scan.');
-    const report={version:1,reused,mode:cfg.recursiveCombinations?'bounded-combinations':'dependency-paths',status:notes.size||stopped?'partial':'observed-paths',attempts,limits:{branches:cfg.recursiveMaxBranches,depth:cfg.recursiveMaxDepth,ms:cfg.recursiveMaxMs,bytes:cfg.recursiveMaxBytes},warnings:[...notes],scopes};
+    if(uncertainReuse)notify('Targeted capture reused unaffected catalogs; hidden or server-only dependencies may be incomplete. Enable Verify all lists for slower full-context re-scans.');
+    const report={version:1,reused,rescanned,mode:cfg.recursiveCombinations?'bounded-combinations':'dependency-paths',status:notes.size||stopped?'partial':'observed-paths',attempts,limits:{branches:cfg.recursiveMaxBranches,depth:cfg.recursiveMaxDepth,ms:cfg.recursiveMaxMs,bytes:cfg.recursiveMaxBytes},warnings:[...notes],scopes};
     eng.recursive=report;
     ctx.log('Recursive capture: '+attempts+' selection attempts, '+scopes.reduce((n,s)=>n+s.nodes.length,0)+' form states.');
     return report;

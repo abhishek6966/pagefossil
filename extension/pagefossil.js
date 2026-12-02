@@ -1,5 +1,5 @@
 /*!
- * PageFossil v1.3.3
+ * PageFossil v1.3.4
  * Save any web page, including every dropdown's full option list, as one offline HTML file.
  * MIT License. https://github.com/abhishek6966/pagefossil
  */
@@ -14,7 +14,7 @@
     return;
   }
 
-  const VERSION = '1.3.3';
+  const VERSION = '1.3.4';
 
   /* ------------------------------------------------------------------ *
    * Defaults. Every option can be overridden from the panel, from
@@ -23,7 +23,7 @@
   const DEFAULTS = {
     quickCapture: false,      // panel defaults to Quick; API retains exhaustive defaults
     quickBranchSamples: 3,    // no-dependency samples before deferring large flat catalogs
-    suspiciousListCount: 500, // probe potentially capped searchable result sets
+    suspiciousListCount: 500, // probe an exact configured cap when no explicit total confirms it
     cappedSearchMaxMs: 60000, // per-catalog search recovery budget
     inlineImages: true,       // embed <img> files as data URIs
     inlineFonts: true,        // embed web fonts so the page looks right offline
@@ -382,11 +382,11 @@
 
     /* ---- reading options ---- */
     function readOptions(lists) {
-      const out = [];
+      const out = []; const seen = new Set();
       lists.forEach(l => {
         let nodes = [...l.querySelectorAll(STRICT_OPTION_SEL)];
         if (!nodes.length) nodes = [...l.querySelectorAll(OPTION_SEL)];
-        nodes.forEach(n => { const s = optionLabel(n); if (visible(n) && s && !NO_RESULTS.test(s)) out.push(s); });
+        nodes.forEach(n => { if(seen.has(n))return;seen.add(n);const s = optionLabel(n); if (visible(n) && s && !NO_RESULTS.test(s)) out.push(s); });
       });
       return out;
     }
@@ -401,10 +401,8 @@
           if (!p.matches(LIST_SEL) && !/menu|listbox|list[-_]?wrap|scroll|viewport|virtual|popup|dropdown/i.test(p.className || '')) break;
           candidates.add(p);
         }
-        for (const e of l.querySelectorAll('*')) {
-          // Option rows and their descendants are never scroll containers.
-          if (!e.closest(STRICT_OPTION_SEL) && e.clientHeight && e.scrollHeight > e.clientHeight + 2) candidates.add(e);
-        }
+        const walk = node => { for(const e of node.children){ if(e.matches(STRICT_OPTION_SEL))continue; if(e.clientHeight && e.scrollHeight > e.clientHeight + 2)candidates.add(e); walk(e); } };
+        walk(l);
       }
       const ranked = [...candidates].filter(e => e.isConnected && e.clientHeight > 0 && !e.matches(OPTION_SEL)).map(e => {
         const overflow = win.getComputedStyle(e).overflowY;
@@ -416,12 +414,12 @@
       return ranked[0]?.e || lists[0] || null;
     }
 
-    function listLoading(lists) {
+    function listLoading(lists, hasOptions = false) {
       return lists.some(l => l.getAttribute('aria-busy') === 'true' ||
         (l.closest('[aria-busy="true"]') !== null) ||
         [...l.querySelectorAll('[aria-busy="true"], [role="progressbar"], [role="status"], [class*="loading"], [class*="notice"], [class*="spinner"]')]
           .some(n => visible(n) && (n.getAttribute('aria-busy') === 'true' || n.getAttribute('role') === 'progressbar' || LOADING.test(txt(n)) || /spinner/i.test(n.className || ''))) ||
-        (readOptions([l]).length === 0 && LOADING.test(txt(l))));
+        (!hasOptions && readOptions([l]).length === 0 && LOADING.test(txt(l))));
     }
 
     // Do not rely on scrollHeight alone: virtualizers recycle rows, and paginated
@@ -489,7 +487,7 @@
           }
           const rows = collect(lists);
           if (visit && visit(lists)) return { options: [...options], reason: "target-found", hasHierarchy, expected, positions: positions.size, steps };
-          const busy = listLoading(lists);
+          const busy = listLoading(lists, rows.length > 0);
           const top = sc.scrollTop, height = sc.scrollHeight, viewport = sc.clientHeight;
           const atBottom = top + viewport >= height - 3;
           const sig = JSON.stringify([rows, height, viewport, Math.round(top), busy]);
@@ -510,13 +508,18 @@
             // Fully mounted, contiguous option rows already provide the whole current batch.
             // Jump directly to the bottom to trigger pagination, but never jump a recycled
             // virtual window whose mounted rows do not span the scroll range.
-            if (!visit && !jumped && !hasHierarchy && rows.length > 8) {
+            if (!jumped && rows.length > 8) {
               const mounted = optionNodes(lists).filter(n => sc.contains(n));
               const box = sc.getBoundingClientRect();
               const rects = mounted.map(n=>n.getBoundingClientRect()).sort((a,b)=>a.top-b.top);
               let covered = 0, end = -Infinity, contiguous = true;
               for(const r of rects) { if(end!==-Infinity && r.top>end+4) contiguous=false; covered+=Math.max(0,r.bottom-Math.max(r.top,end)); end=Math.max(end,r.bottom); }
-              if(contiguous && rects.length===rows.length && covered>=height-8 && rects[0].top<=box.top-top+8 && end>=box.top-top+height-8) {
+              const uniqueMounted=mounted.length===new Set(mounted.map(optionLabel)).size;
+              const css=win.getComputedStyle(sc), padding=(parseFloat(css.paddingTop)||0)+(parseFloat(css.paddingBottom)||0)+sc.offsetHeight-sc.clientHeight;
+              const tolerance=Math.max(12,padding+8);
+              // Account for borders/padding and duplicated nested list selectors.
+              // Still require physical coverage of the full scroll extent, not just many rows.
+              if(contiguous && uniqueMounted && mounted.length===new Set(rows).size && covered>=height-tolerance && rects[0].top<=box.top-top+tolerance && end>=box.top-top+height-tolerance) {
                 jumped=true; probeBottom(sc); steps++; await sleep(stepDelay); continue;
               }
             }
@@ -590,12 +593,12 @@
       stale = new Set(visibleLists().filter(l => !BASE.has(l)));   // could not be closed: never attribute these to this dropdown
       t.scrollIntoView({ block: 'center' });
       try { t.focus({ preventScroll: true }); } catch (e) {}
-      await sleep(120);
+      await sleep(cfg.quickCapture?60:120);
       try { strat(t); } catch (e) {}
       const t0 = Date.now();
       let sawList = false, notice = false;
       while (!ctx.scanExpired() && (Date.now() - t0 < wait || (Date.now() - t0 < cfg.scrollLoadingMs && listLoading(currentLists(t))))) {
-        await sleep(150);
+        await sleep(cfg.quickCapture?75:150);
         const ls = currentLists(t);
         if (ls.length) { sawList = true; notice = ls.some(l => EMPTY_NOTICE.test(txt(l))) && !listLoading(ls); }
         if (readOptions(ls).length) return { t: t };
@@ -613,7 +616,7 @@
         if (r.gone) return [];
         if (!r.t) {
           if (r.sawList) {                    // it DID open, there is just nothing in it: stop trying other methods
-            hint[id] = idx; if (r.notice) finalEmpty.add(id);
+            hint[id] = idx; if (r.notice) { finalEmpty.add(id); captureInfo[id]={status:'partial',reason:'empty-or-search-required'}; }
             await closeAll();
             if (!retry) return [];
           }
@@ -630,6 +633,7 @@
       return [];
     }
     const uniqArr = a => [...new Set(a)];
+    const possibleCap = n => cfg.suspiciousListCount > 0 && n === cfg.suspiciousListCount;
 
     // Type-ahead dropdowns show nothing until you type: try each letter and merge what appears.
     async function probeTypeahead(id, seed = []) {
@@ -638,7 +642,7 @@
       const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set;
       const fire = v => { setter.call(t, v); t.dispatchEvent(new win.Event('input', { bubbles: true })); };
       let acc = seed.slice(), partial = null, steps = 0, hasHierarchy = false;
-      const capped=seed.length>=cfg.suspiciousListCount;
+      const capped=possibleCap(seed.length);
       const oldDeadline=ctx.stageDeadline;
       if(capped)ctx.stageDeadline=Math.min(oldDeadline,Date.now()+cfg.cappedSearchMaxMs);
       const original = t.value;                 // put back exactly what was there, never leave the field emptied
@@ -665,7 +669,7 @@
             const result = await drainList(t, id, null, null, true);
             acc = uniqArr(acc.concat(got, result.options)); steps += result.steps; hasHierarchy ||= result.hasHierarchy;
             if (result.reason !== 'observed-end') partial = result.reason;
-            if(capped && result.options.length>=cfg.suspiciousListCount)partial='search-result-may-be-capped';
+            if(capped && possibleCap(result.options.length))partial='search-result-may-be-capped';
           }
         }
       } finally {
@@ -749,14 +753,14 @@
         for (const id of ids) {
           if (ctx.scanExpired()) break;
           const t=byId(id), previous=store[id]||[];
-          const capped=cfg.suspiciousListCount>0 && previous.length>=cfg.suspiciousListCount && t?.tagName==='INPUT' && t.getAttribute('aria-autocomplete')!=='none';
+          const capped=possibleCap(previous.length) && captureInfo[id]?.expectedCount!==previous.length && t?.tagName==='INPUT' && t.getAttribute('aria-autocomplete')!=='none';
           if (!visible(t) || t?.disabled || t?.tagName!=='INPUT' || (!capped && (previous.length || !cfg.typeaheadProbe))) continue;
           ctx.log('  probing type-ahead for ' + id + ' ...');
           try { store[id] = await probeTypeahead(id, previous); } catch (e) { if (String(e && e.message) === 'cancelled') throw e; store[id] = previous; }
           ctx.log('  ' + id + ' (type-ahead): ' + store[id].length + ' options');
         }
       }
-      for(const id of ids){const n=store[id]?.length||0;if(cfg.suspiciousListCount>0&&n>=cfg.suspiciousListCount&&captureInfo[id]?.status==='observed-end'&&byId(id)?.tagName==='INPUT'&&byId(id).getAttribute('aria-autocomplete')!=='none'){captureInfo[id]={...captureInfo[id],status:'partial',reason:'possible-server-cap-not-verified'};ctx.warn('Large searchable dropdown '+id+' may be capped; search recovery was not verified.');}}
+      for(const id of ids){const n=store[id]?.length||0;if(possibleCap(n)&&captureInfo[id]?.expectedCount!==n&&captureInfo[id]?.status==='observed-end'&&byId(id)?.tagName==='INPUT'&&byId(id).getAttribute('aria-autocomplete')!=='none'){captureInfo[id]={...captureInfo[id],status:'partial',reason:'possible-server-cap-not-verified'};ctx.warn('Large searchable dropdown '+id+' may be capped; search recovery was not verified.');}}
       if (ctx.scanExpired()) ctx.warn('Dropdown exploration budget reached; unvisited lists are marked partial.');
       await closeAll();
     }
@@ -827,7 +831,7 @@
         while (!ctx.scanExpired() && Date.now() < until) {
           await sleep(120); if (scan(lists())) return;
         }
-        if (!ctx.scanExpired() && optionNodes(lists()).length) await drainList(t, id, scan);
+        if (!ctx.scanExpired() && optionNodes(lists()).length && !cfg.quickCapture) await drainList(t, id, scan);
       };
       if (!provider && t.tagName === 'INPUT' && (!optionNodes(lists()).length || captureInfo[id]?.status === 'search-probed' || (store[id]?.length||0)>=100)) {
         const original=t.value; await search();
@@ -1318,7 +1322,7 @@
      Each captured state owns its exact option lists and sanitized offline form fragment. */
   async function exploreForms(doc, win, ctx, eng, frame) {
     const cfg = ctx.cfg, started = Date.now(), scopes = [], notes = new Set();
-    let attempts = 0, serial = 0, stopped = false, totalBytes = 0, reused = 0;
+    let attempts = 0, serial = 0, stopped = false, totalBytes = 0, reused = 0, rescanned = 0, uncertainReuse = false;
     const previousStage = ctx.stageDeadline;
     ctx.stageDeadline = Math.min(previousStage, started + cfg.recursiveMaxMs);
     const baseOpts = eng.optsMap, baseInfo = Object.assign({}, eng.captureInfo), initialCaptures = [];
@@ -1387,7 +1391,7 @@
           notify('Offline state changes in forms with file inputs or iframes may require reattaching files; embedded frames are captured separately.');
         }
         const sid = 'pf-scope-' + (++serial); scope.setAttribute('data-pf-scope', sid);
-        const keyToId = new Map(), nodes = [], issues = [], cache = new Map();
+        const keyToId = new Map(), nodes = [], issues = [];
         function tag() {
           const seen = new Map();
           return controls(scope).map(e => {
@@ -1418,15 +1422,15 @@
           }
           return [];
         }
-        async function describe(initial, path, prior, reuse, selectedKey) {
+        async function describe(initial, path, prior, reuse, selectedKey, dirtyKeys = null) {
           const fields=[], opts={}, hierarchy={};
           for (const x of tag()) {
             const e=x.e, dd=e.getAttribute('data-ddid'); let options=[], optionValues=[], status='native', tree=null;
             if (x.type==='dropdown') {
-              const prev = prior?.fields.find(f => f.key === x.key && f.dropdownId === dd && (reuse || (!cfg.recursiveVerifyAll && !cfg.recursiveCombinations && x.key===selectedKey && (f.optionCapture==='search-probed'||prior.hierarchy[dd]))));
+              const prev = prior?.fields.find(f => f.key === x.key && f.dropdownId === dd && f.disabled === !enabled(e) && (reuse || (!cfg.recursiveVerifyAll && !cfg.recursiveCombinations && dirtyKeys && !dirtyKeys.has(x.key))));
               if (prev) { options=prev.options; status=prev.optionCapture; tree=prior.hierarchy[dd]||null; if(tree)hierarchy[dd]=tree; reused++; }
-              else if (initial && Object.prototype.hasOwnProperty.call(baseOpts,dd)) { options=baseOpts[dd]; status=baseInfo[dd]?.status||'observed-end'; }
-              else if (enabled(e) && budget(true)) { const r=await eng.captureContext(e,dd); options=r.options; status=r.status; }
+              else if (initial && (Object.prototype.hasOwnProperty.call(baseOpts,dd) || baseInfo[dd]?.reason==='empty-or-search-required')) { options=baseOpts[dd]||[]; status=baseInfo[dd]?.status||'observed-end'; }
+              else if (enabled(e) && budget(true)) { rescanned++; const r=await eng.captureContext(e,dd); options=r.options; status=r.status; }
               else status=enabled(e)?'partial':'disabled';
               // Probe explicitly hierarchical controls even if their root capture looked flat.
               if (!prev && enabled(e) && budget(true) && (e.getAttribute('aria-haspopup')==='tree' || eng.captureInfo[dd]?.hasHierarchy || e.getAttribute('aria-haspopup')==='menu')) {
@@ -1512,22 +1516,46 @@
               if(f.type!=='select-multiple'&&same(selected(live),ch.value))continue;
               if(f.type==='dropdown' && live.e.tagName!=='INPUT' && !f.choices.some(c=>c.value===selected(live)) && !eng.clearControl(live.e)) { notify('Skipped non-reversible custom choice '+f.label+' (no clear control).'); break; }
               const saved=original(node), baseline=liveSignature(); attempts++;
+              // Cache lists by field in the current parent state, not by the entire form.
+              // Capture element identity and each owned list, even if currently hidden.
+              const tracked = tag().filter(x=>x.type==='dropdown').map(x=>({ ...x,
+                wrap:x.e.closest('[class*="control"], [class*="field-wrapper"], [data-field], .field')||(x.e.parentElement?.querySelectorAll(SEL).length===1?x.e.parentElement:x.e),
+                owned:(['aria-controls','aria-owns'].flatMap(a=>(x.e.getAttribute(a)||'').split(/\s+/)).filter(Boolean).map(id=>doc.getElementById(id)).filter(Boolean)),
+                sig:JSON.stringify([enabled(x.e),x.e.getAttribute('placeholder'),x.e.getAttribute('aria-autocomplete'),x.e.getAttribute('aria-haspopup')])
+              }));
+              const dirtyKeys=new Set();
               const beforeRequests=ctx.activity.requests.length;
               let externalChange=false;
               const anchor=live.e.closest('[class*="control"]')||live.e;
               const relevant = r => {
-                if (/^data-(?:pf|dd)/.test(r.attributeName||'')) return false;
+                const attr=r.attributeName||'';
+                if (/^data-(?:pf|dd)/.test(attr)||/^(aria-expanded|aria-activedescendant|aria-selected|aria-focused|tabindex|style)$/.test(attr)) return false;
                 const el=r.target.nodeType===1?r.target:r.target.parentElement;
-                if(!el || anchor.contains(el) || el.closest('[data-pagefossil-ui],[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]')) return false;
-                // Menu portal mount/unmount itself is not a form dependency.
+                if(!el || el.closest('[data-pagefossil-ui]')) return false;
+                let touched=false;
+                for(const t of tracked){
+                  // Selected value/focus changes do not invalidate the selected catalog.
+                  // A real submenu is detected by selectContext's dedicated traversal.
+                  const owned=t.owned.some(l=>l.contains(el));
+                  if(t.key===f.key && !owned)continue;
+                  if(owned && t.key===f.key && (r.type==='attributes'||!t.owned.some(l=>l.isConnected && l.contains(el))))continue;
+                  if(t.key===f.key && el.closest('[role="listbox"],[role="tree"],[role="menu"],[class*="__menu"],[class*="-menu"]'))continue;
+                  if(owned || (t.wrap?.contains(el) && !anchor.contains(el))) {
+                    if(attr==='class' && !owned)continue;
+                    dirtyKeys.add(t.key);touched=true;
+                  }
+                }
+                if(touched)return true;
+                if(anchor.contains(el)||el.closest('[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]'))return false;
                 if(r.type==='childList') {
                   const items=[...r.addedNodes,...r.removedNodes].filter(n=>n.nodeType===1);
-                  if(items.length && items.every(n=>n.matches('[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]'))) return false;
+                  if(items.length && items.every(n=>n.matches('[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]')))return false;
                 }
                 return true;
               };
-              const watcher=new win.MutationObserver(rs=>{if(rs.some(relevant))externalChange=true;});
+              const watcher=new win.MutationObserver(rs=>{for(const r of rs)if(relevant(r))externalChange=true;});
               watcher.observe(scope,{subtree:true,childList:true,attributes:true,characterData:true});
+              for(const t of tracked)for(const list of t.owned)if(!scope.contains(list))watcher.observe(list,{subtree:true,childList:true,attributes:true,characterData:true});
               ctx.log('  branch '+attempts+': '+(f.label||f.key)+' → '+ch.label);
               if(!frame)ctx.progress(0.40+0.12*Math.min(1,(Date.now()-started)/Math.max(1,cfg.recursiveMaxMs)), 'Exploring branch '+attempts+' · '+(f.label||f.key));
               const edge={key:f.key,value:ch.value,label:ch.label,path:ch.path||undefined,target:null,status:'unverified'}; node.edges.push(edge);
@@ -1547,11 +1575,19 @@
                   dependencyFound=true; edge.status='submenu'; continue;
                 }
                 if(!await settle(scope)){edge.status='loading-timeout';continue;}
-                // Capture every currently visible custom field in context, since its remote choices may change without DOM mutation.
-                if(watcher.takeRecords().some(relevant))externalChange=true;
-                const unchanged = liveSignature()===baseline && !externalChange && ctx.activity.requests.length===beforeRequests;
-                const reuse = unchanged && !cfg.recursiveCombinations && !cfg.recursiveVerifyAll;
-                const d=await describe(false,[...node.path, {key:f.key,label:f.label,value:ch.value,optionPath:ch.path}],node,reuse,f.key);
+                for(const r of watcher.takeRecords())if(relevant(r))externalChange=true;
+                watcher.disconnect(); // subsequent scans must not dirty other catalogs
+                const nowFields=tag();
+                for(const t of tracked){const x=nowFields.find(x=>x.key===t.key);if(!x||x.e!==t.e||JSON.stringify([enabled(x.e),x.e.getAttribute('placeholder'),x.e.getAttribute('aria-autocomplete'),x.e.getAttribute('aria-haspopup')])!==t.sig)dirtyKeys.add(t.key);}
+                const requests=ctx.activity.requests.length!==beforeRequests;
+                const unchanged = liveSignature()===baseline && !externalChange && !requests;
+                const reuse = unchanged && !cfg.recursiveCombinations && !cfg.recursiveVerifyAll && !dirtyKeys.size;
+                // Quick mode uses observable field-local invalidation. A server-only
+                // dependency with no DOM evidence cannot be verified without rescanning.
+                // Balanced retains a conservative fallback for observed network activity.
+                const targeted = !cfg.recursiveVerifyAll && !cfg.recursiveCombinations && (cfg.quickCapture || !requests);
+                if(targeted && (externalChange||requests))uncertainReuse=true;
+                const d=await describe(false,[...node.path, {key:f.key,label:f.label,value:ch.value,optionPath:ch.path}],node,reuse,f.key,targeted?dirtyKeys:null);
                 if(!budget(true)){edge.status='budget-partial'; if(signature(d)!==signature(node)){const path=[...node.path,{key:f.key,label:f.label,value:ch.value,optionPath:ch.path}]; child=addNode(d,path);edge.target=child.id;} continue;}
                 const changed=signature(d)!==signature(node);
                 if(changed||cfg.recursiveCombinations){
@@ -1595,8 +1631,8 @@
       initialCaptures.forEach(x=>eng.mergeInitial(x.id,x.options,x.info));
     }
     if(ctx.activity.requests.filter(r=>r.blocked).length>beforeBlocked)notify('The read-only guard blocked page requests; remote options may be incomplete.');
-    if(reused)notify('Previously captured custom lists reused in stable contexts or after selecting known nested/search results; hidden or server-only dependencies may be incomplete. Enable full verification for a slower re-scan.');
-    const report={version:1,reused,mode:cfg.recursiveCombinations?'bounded-combinations':'dependency-paths',status:notes.size||stopped?'partial':'observed-paths',attempts,limits:{branches:cfg.recursiveMaxBranches,depth:cfg.recursiveMaxDepth,ms:cfg.recursiveMaxMs,bytes:cfg.recursiveMaxBytes},warnings:[...notes],scopes};
+    if(uncertainReuse)notify('Targeted capture reused unaffected catalogs; hidden or server-only dependencies may be incomplete. Enable Verify all lists for slower full-context re-scans.');
+    const report={version:1,reused,rescanned,mode:cfg.recursiveCombinations?'bounded-combinations':'dependency-paths',status:notes.size||stopped?'partial':'observed-paths',attempts,limits:{branches:cfg.recursiveMaxBranches,depth:cfg.recursiveMaxDepth,ms:cfg.recursiveMaxMs,bytes:cfg.recursiveMaxBytes},warnings:[...notes],scopes};
     eng.recursive=report;
     ctx.log('Recursive capture: '+attempts+' selection attempts, '+scopes.reduce((n,s)=>n+s.nodes.length,0)+' form states.');
     return report;

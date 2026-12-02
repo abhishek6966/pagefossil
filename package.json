@@ -1,6 +1,6 @@
 {
   "name": "pagefossil",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "Fossilize any web page: save it as one offline HTML file with every dropdown's full option list, plus the form fields as JSON and CSV.",
   "keywords": [
     "save-page",

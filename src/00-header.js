@@ -23,7 +23,7 @@
   const DEFAULTS = {
     quickCapture: false,      // panel defaults to Quick; API retains exhaustive defaults
     quickBranchSamples: 3,    // no-dependency samples before deferring large flat catalogs
-    suspiciousListCount: 500, // probe potentially capped searchable result sets
+    suspiciousListCount: 500, // probe an exact configured cap when no explicit total confirms it
     cappedSearchMaxMs: 60000, // per-catalog search recovery budget
     inlineImages: true,       // embed <img> files as data URIs
     inlineFonts: true,        // embed web fonts so the page looks right offline

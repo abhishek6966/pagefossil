@@ -146,11 +146,11 @@
 
     /* ---- reading options ---- */
     function readOptions(lists) {
-      const out = [];
+      const out = []; const seen = new Set();
       lists.forEach(l => {
         let nodes = [...l.querySelectorAll(STRICT_OPTION_SEL)];
         if (!nodes.length) nodes = [...l.querySelectorAll(OPTION_SEL)];
-        nodes.forEach(n => { const s = optionLabel(n); if (visible(n) && s && !NO_RESULTS.test(s)) out.push(s); });
+        nodes.forEach(n => { if(seen.has(n))return;seen.add(n);const s = optionLabel(n); if (visible(n) && s && !NO_RESULTS.test(s)) out.push(s); });
       });
       return out;
     }
@@ -165,10 +165,8 @@
           if (!p.matches(LIST_SEL) && !/menu|listbox|list[-_]?wrap|scroll|viewport|virtual|popup|dropdown/i.test(p.className || '')) break;
           candidates.add(p);
         }
-        for (const e of l.querySelectorAll('*')) {
-          // Option rows and their descendants are never scroll containers.
-          if (!e.closest(STRICT_OPTION_SEL) && e.clientHeight && e.scrollHeight > e.clientHeight + 2) candidates.add(e);
-        }
+        const walk = node => { for(const e of node.children){ if(e.matches(STRICT_OPTION_SEL))continue; if(e.clientHeight && e.scrollHeight > e.clientHeight + 2)candidates.add(e); walk(e); } };
+        walk(l);
       }
       const ranked = [...candidates].filter(e => e.isConnected && e.clientHeight > 0 && !e.matches(OPTION_SEL)).map(e => {
         const overflow = win.getComputedStyle(e).overflowY;
@@ -180,12 +178,12 @@
       return ranked[0]?.e || lists[0] || null;
     }
 
-    function listLoading(lists) {
+    function listLoading(lists, hasOptions = false) {
       return lists.some(l => l.getAttribute('aria-busy') === 'true' ||
         (l.closest('[aria-busy="true"]') !== null) ||
         [...l.querySelectorAll('[aria-busy="true"], [role="progressbar"], [role="status"], [class*="loading"], [class*="notice"], [class*="spinner"]')]
           .some(n => visible(n) && (n.getAttribute('aria-busy') === 'true' || n.getAttribute('role') === 'progressbar' || LOADING.test(txt(n)) || /spinner/i.test(n.className || ''))) ||
-        (readOptions([l]).length === 0 && LOADING.test(txt(l))));
+        (!hasOptions && readOptions([l]).length === 0 && LOADING.test(txt(l))));
     }
 
     // Do not rely on scrollHeight alone: virtualizers recycle rows, and paginated
@@ -253,7 +251,7 @@
           }
           const rows = collect(lists);
           if (visit && visit(lists)) return { options: [...options], reason: "target-found", hasHierarchy, expected, positions: positions.size, steps };
-          const busy = listLoading(lists);
+          const busy = listLoading(lists, rows.length > 0);
           const top = sc.scrollTop, height = sc.scrollHeight, viewport = sc.clientHeight;
           const atBottom = top + viewport >= height - 3;
           const sig = JSON.stringify([rows, height, viewport, Math.round(top), busy]);
@@ -274,13 +272,18 @@
             // Fully mounted, contiguous option rows already provide the whole current batch.
             // Jump directly to the bottom to trigger pagination, but never jump a recycled
             // virtual window whose mounted rows do not span the scroll range.
-            if (!visit && !jumped && !hasHierarchy && rows.length > 8) {
+            if (!jumped && rows.length > 8) {
               const mounted = optionNodes(lists).filter(n => sc.contains(n));
               const box = sc.getBoundingClientRect();
               const rects = mounted.map(n=>n.getBoundingClientRect()).sort((a,b)=>a.top-b.top);
               let covered = 0, end = -Infinity, contiguous = true;
               for(const r of rects) { if(end!==-Infinity && r.top>end+4) contiguous=false; covered+=Math.max(0,r.bottom-Math.max(r.top,end)); end=Math.max(end,r.bottom); }
-              if(contiguous && rects.length===rows.length && covered>=height-8 && rects[0].top<=box.top-top+8 && end>=box.top-top+height-8) {
+              const uniqueMounted=mounted.length===new Set(mounted.map(optionLabel)).size;
+              const css=win.getComputedStyle(sc), padding=(parseFloat(css.paddingTop)||0)+(parseFloat(css.paddingBottom)||0)+sc.offsetHeight-sc.clientHeight;
+              const tolerance=Math.max(12,padding+8);
+              // Account for borders/padding and duplicated nested list selectors.
+              // Still require physical coverage of the full scroll extent, not just many rows.
+              if(contiguous && uniqueMounted && mounted.length===new Set(rows).size && covered>=height-tolerance && rects[0].top<=box.top-top+tolerance && end>=box.top-top+height-tolerance) {
                 jumped=true; probeBottom(sc); steps++; await sleep(stepDelay); continue;
               }
             }
@@ -354,12 +357,12 @@
       stale = new Set(visibleLists().filter(l => !BASE.has(l)));   // could not be closed: never attribute these to this dropdown
       t.scrollIntoView({ block: 'center' });
       try { t.focus({ preventScroll: true }); } catch (e) {}
-      await sleep(120);
+      await sleep(cfg.quickCapture?60:120);
       try { strat(t); } catch (e) {}
       const t0 = Date.now();
       let sawList = false, notice = false;
       while (!ctx.scanExpired() && (Date.now() - t0 < wait || (Date.now() - t0 < cfg.scrollLoadingMs && listLoading(currentLists(t))))) {
-        await sleep(150);
+        await sleep(cfg.quickCapture?75:150);
         const ls = currentLists(t);
         if (ls.length) { sawList = true; notice = ls.some(l => EMPTY_NOTICE.test(txt(l))) && !listLoading(ls); }
         if (readOptions(ls).length) return { t: t };
@@ -377,7 +380,7 @@
         if (r.gone) return [];
         if (!r.t) {
           if (r.sawList) {                    // it DID open, there is just nothing in it: stop trying other methods
-            hint[id] = idx; if (r.notice) finalEmpty.add(id);
+            hint[id] = idx; if (r.notice) { finalEmpty.add(id); captureInfo[id]={status:'partial',reason:'empty-or-search-required'}; }
             await closeAll();
             if (!retry) return [];
           }
@@ -394,6 +397,7 @@
       return [];
     }
     const uniqArr = a => [...new Set(a)];
+    const possibleCap = n => cfg.suspiciousListCount > 0 && n === cfg.suspiciousListCount;
 
     // Type-ahead dropdowns show nothing until you type: try each letter and merge what appears.
     async function probeTypeahead(id, seed = []) {
@@ -402,7 +406,7 @@
       const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set;
       const fire = v => { setter.call(t, v); t.dispatchEvent(new win.Event('input', { bubbles: true })); };
       let acc = seed.slice(), partial = null, steps = 0, hasHierarchy = false;
-      const capped=seed.length>=cfg.suspiciousListCount;
+      const capped=possibleCap(seed.length);
       const oldDeadline=ctx.stageDeadline;
       if(capped)ctx.stageDeadline=Math.min(oldDeadline,Date.now()+cfg.cappedSearchMaxMs);
       const original = t.value;                 // put back exactly what was there, never leave the field emptied
@@ -429,7 +433,7 @@
             const result = await drainList(t, id, null, null, true);
             acc = uniqArr(acc.concat(got, result.options)); steps += result.steps; hasHierarchy ||= result.hasHierarchy;
             if (result.reason !== 'observed-end') partial = result.reason;
-            if(capped && result.options.length>=cfg.suspiciousListCount)partial='search-result-may-be-capped';
+            if(capped && possibleCap(result.options.length))partial='search-result-may-be-capped';
           }
         }
       } finally {
@@ -513,14 +517,14 @@
         for (const id of ids) {
           if (ctx.scanExpired()) break;
           const t=byId(id), previous=store[id]||[];
-          const capped=cfg.suspiciousListCount>0 && previous.length>=cfg.suspiciousListCount && t?.tagName==='INPUT' && t.getAttribute('aria-autocomplete')!=='none';
+          const capped=possibleCap(previous.length) && captureInfo[id]?.expectedCount!==previous.length && t?.tagName==='INPUT' && t.getAttribute('aria-autocomplete')!=='none';
           if (!visible(t) || t?.disabled || t?.tagName!=='INPUT' || (!capped && (previous.length || !cfg.typeaheadProbe))) continue;
           ctx.log('  probing type-ahead for ' + id + ' ...');
           try { store[id] = await probeTypeahead(id, previous); } catch (e) { if (String(e && e.message) === 'cancelled') throw e; store[id] = previous; }
           ctx.log('  ' + id + ' (type-ahead): ' + store[id].length + ' options');
         }
       }
-      for(const id of ids){const n=store[id]?.length||0;if(cfg.suspiciousListCount>0&&n>=cfg.suspiciousListCount&&captureInfo[id]?.status==='observed-end'&&byId(id)?.tagName==='INPUT'&&byId(id).getAttribute('aria-autocomplete')!=='none'){captureInfo[id]={...captureInfo[id],status:'partial',reason:'possible-server-cap-not-verified'};ctx.warn('Large searchable dropdown '+id+' may be capped; search recovery was not verified.');}}
+      for(const id of ids){const n=store[id]?.length||0;if(possibleCap(n)&&captureInfo[id]?.expectedCount!==n&&captureInfo[id]?.status==='observed-end'&&byId(id)?.tagName==='INPUT'&&byId(id).getAttribute('aria-autocomplete')!=='none'){captureInfo[id]={...captureInfo[id],status:'partial',reason:'possible-server-cap-not-verified'};ctx.warn('Large searchable dropdown '+id+' may be capped; search recovery was not verified.');}}
       if (ctx.scanExpired()) ctx.warn('Dropdown exploration budget reached; unvisited lists are marked partial.');
       await closeAll();
     }
@@ -591,7 +595,7 @@
         while (!ctx.scanExpired() && Date.now() < until) {
           await sleep(120); if (scan(lists())) return;
         }
-        if (!ctx.scanExpired() && optionNodes(lists()).length) await drainList(t, id, scan);
+        if (!ctx.scanExpired() && optionNodes(lists()).length && !cfg.quickCapture) await drainList(t, id, scan);
       };
       if (!provider && t.tagName === 'INPUT' && (!optionNodes(lists()).length || captureInfo[id]?.status === 'search-probed' || (store[id]?.length||0)>=100)) {
         const original=t.value; await search();

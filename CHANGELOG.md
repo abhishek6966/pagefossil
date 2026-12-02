@@ -3,6 +3,14 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## 1.3.4 — Targeted catalog reuse
+
+- Reuse observed custom catalogs by field and dependency context; invalidate only changed, new, replaced or re-enabled controls in targeted mode.
+- Track mutations to owned lists and ignore transient menu/focus changes; retain conservative network-driven rechecks outside Quick mode and full verification opt-ins.
+- Reduce repeated option DOM reads, skip option subtrees in scroll-container detection, and tolerate list padding/borders in the fully mounted jump heuristic.
+- Probe only the configured suspected cap (default 500) unless an explicit total confirms it; report uncertainty rather than claiming universal server coverage.
+- Add catalog reuse/rescan counters and a regression for unrelated form changes with dependent child catalogs.
+
 ## 1.3.3 — Quick capture
 
 - Add a default Quick panel preset (90-second shared interaction budget, 35-second recursion and capped-search allowances).

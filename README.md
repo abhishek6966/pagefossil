@@ -4,7 +4,7 @@
 
 </div>
 
-[![Version](https://img.shields.io/badge/version-1.3.3-2a55f5?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.3.4-2a55f5?style=flat-square)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-15a69a?style=flat-square)](LICENSE)
 ![Chrome extension](https://img.shields.io/badge/Chromium-Manifest_V3-2a55f5?style=flat-square)
 ![Local capture](https://img.shields.io/badge/capture-local-f5b93a?style=flat-square)
@@ -28,15 +28,20 @@ Explore dropdowns, lazy-loaded lists and conditional fields. Save a replayable o
 
 The GIF plays directly in this README. The video illustrates v1.3.1; the v1.3.2 capture budget and compact result panel are described below. The full MP4 plays in the GitHub Pages video player; the repository copy is also available if Pages is not yet deployed. The walkthrough combines product screenshots and illustrative animations.
 
-## What's new in v1.3.3
+## What's new in v1.3.4
 
-**Quick capture:** The new default panel preset prioritizes obtaining the exposed form fields and option lists. For fully mounted contiguous rows it reads the batch directly and scrolls to the bottom to trigger further pagination; recycled virtual lists still use overlapping scroll steps. Large searchable lists (500 or more labels by default) are treated as potentially capped and probed through the normal UI, prioritizing initials absent from the initial list. This is a heuristic, not a guarantee of server catalog completeness. Quick mode uses shorter idle waits and samples three stable selection paths in large apparently flat catalogs before deferring additional branches. All observed labels remain in the export, and unverified coverage is reported. Choose Balanced or Extended and Verify all lists for slower, broader exploration. The time budgets govern interactions, not exact end-to-end download duration.
+**Targeted catalog reuse:** A completed dropdown catalog is retained within its observed dependency context. Form mutations are matched to the affected field or its owned menu, including hidden menus, rather than automatically reopening every custom field. Changes in a child catalog trigger a targeted rescan, while unrelated catalogs reuse their existing data. Quick mode also reuses catalogs after ambiguous changes and reports potentially unverified server-only dependencies. Balanced/Extended conservatively recheck when requests indicate possible hidden changes; Verify all lists and Explore combinations deliberately perform broader verification. The dependency report includes `reused` and `rescanned` counters (catalog operations, not unique fields).
+
+Mounted list detection now tolerates normal list padding and borders, eliminates duplicate DOM reads, and can jump directly across fully mounted option ranges even during targeted option lookup. Virtualized lists still use overlapping steps. Search recovery remains bounded and is performed when a catalog matches the configured suspected cap without a reported matching total; other server caps may not be detected.
+
+**Quick capture:** The default panel preset prioritizes obtaining the exposed form fields and option lists. For fully mounted contiguous rows it reads the batch directly and scrolls to the bottom to trigger further pagination; recycled virtual lists still use overlapping scroll steps. Searchable lists matching the configured suspected cap (exactly 500 labels by default), without an explicit matching total, are treated as potentially capped and probed through the normal UI, prioritizing initials absent from the initial list. This is a heuristic, not a guarantee of server catalog completeness. Quick mode uses shorter idle waits and samples three stable selection paths in large apparently flat catalogs before deferring additional branches. All observed labels remain in the export, and unverified coverage is reported. Choose Balanced or Extended and Verify all lists for slower, broader exploration. The time budgets govern interactions, not exact end-to-end download duration.
 
 An older flat PageFossil HTML file containing its saved option data can be re-read without scanning the dropdowns. No missing live choices can be recovered from that offline file. Capture the original website to discover additional options.
 
 
 | Release | Capability |
 | --- | --- |
+| **1.3.4 — targeted catalog reuse** | Field-specific invalidation, fewer repeated catalog scans, more efficient mounted-list traversal and rescan counters. |
 | **1.3.3 — Quick capture** | Bulk reads contiguous mounted lists, jumps to pagination boundaries, prioritizes missing initials in potentially capped search lists, samples large flat dependency catalogs in Quick mode, and directly reuses legacy offline option data. |
 | **1.3.2 — bounded exploration and compact results** | Shared interactive deadline, per-context budgets, implicit nested menu discovery, targeted branch exploration, exact search selection, compact result card and Finish with results. |
 | **1.3.1 — clean offline replay** | Captured dropdowns start closed; one reconstructed dropdown opens at a time. Search, keyboard controls, viewport-aware positioning and nested-state cleanup. |
@@ -479,7 +484,7 @@ Some security policies block `javascript:` bookmarks. Use the extension (Option 
 <details>
 <summary><b>All dropdowns overlap in an older downloaded HTML</b></summary>
 
-Install v1.3.3, reload the extension and refresh the original webpage. Capture again: the new snapshot excludes tracked temporary listboxes and reconstructs dropdowns on demand. Existing HTML files do not update automatically. If a new capture still overlaps, report the site and a redacted example via the issue template.
+Install v1.3.4, reload the extension and refresh the original webpage. Capture again: the new snapshot excludes tracked temporary listboxes and reconstructs dropdowns on demand. Existing HTML files do not update automatically. If a new capture still overlaps, report the site and a redacted example via the issue template.
 </details>
 
 **Known limits:** deep exploration captures observed dependency paths within configured bounds; server-side search lists may be incomplete; closed shadow roots and inaccessible cross-origin frames are not fully captured; arbitrary multi-page workflows and original server validation are not recreated. A selected value shown as plain text in a custom widget may not be cleared by *Redact*; passwords are never copied.
@@ -549,7 +554,7 @@ npm run build
 npm run test:unit
 git status
 git add .
-git commit -m "Update PageFossil to v1.3.3"
+git commit -m "Update PageFossil to v1.3.4"
 git push origin main
 ```
 
@@ -570,8 +575,8 @@ The `docs/.nojekyll` file enables direct static hosting. GitHub Pages is optiona
 
 ```bash
 npm run pack:extension
-git tag v1.3.3
-git push origin v1.3.3
+git tag v1.3.4
+git push origin v1.3.4
 ```
 
 On GitHub, open **Releases → Draft a new release**, select the tag and attach `dist/pagefossil-extension.zip` (the built ZIP is ignored by Git by design). Add release notes from [CHANGELOG.md](CHANGELOG.md). Optionally upload `assets/social-preview.png` in the repository's social preview settings and add topics such as `web-archiving`, `chrome-extension`, `form-extraction`, `offline-html`, `dropdown`.
