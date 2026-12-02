@@ -13,15 +13,16 @@
     '*{box-sizing:border-box}',
     '[hidden]{display:none!important}',
     '.card{width:344px;max-width:calc(100vw - 24px);background:#eef2f5;color:#0e1b2c;border:1px solid #c9d3dd;border-radius:14px;',
-    'box-shadow:0 18px 50px rgba(14,27,44,.35),0 2px 6px rgba(14,27,44,.2);font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}',
-    'header{display:flex;align-items:center;gap:10px;padding:12px 12px 10px 14px;background:#fff;border-bottom:1px solid #c9d3dd}',
+    'box-shadow:0 18px 50px rgba(14,27,44,.35),0 2px 6px rgba(14,27,44,.2);font:13px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;display:flex;flex-direction:column;max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px)}',
+    'header{display:flex;align-items:center;gap:10px;padding:6px 10px;background:#fff;flex-shrink:0;border-bottom:1px solid #c9d3dd}',
     '.brand{display:flex;flex-direction:column;line-height:1.15;flex:1;min-width:0}',
     '.brand b{font:700 15px/1.1 Georgia,"Iowan Old Style",Palatino,serif;letter-spacing:.2px}',
     '.brand small{color:#5a6b80;font-size:11px}',
     '.ib{all:unset;cursor:pointer;width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:#5a6b80;font-size:16px}',
     '.ib:hover{background:#e3e9ef;color:#0e1b2c}',
     '.ib:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #2a55f5;outline-offset:2px}',
-    'section{padding:14px}',
+    'section{padding:12px;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}',
+    '#view-done{padding:8px}',
     '.lead{margin:0 0 12px;color:#33445a}',
     '.opts{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin:0 0 12px}',
     '.opts label{display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-size:12.5px}',
@@ -38,10 +39,10 @@
     '#phase{margin:8px 0 6px;font-weight:600}',
     '#log{list-style:none;margin:0 0 12px;padding:8px 10px;background:#fff;border:1px solid #c9d3dd;border-radius:8px;max-height:112px;overflow:auto;font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#33445a}',
     '#log li{white-space:pre-wrap;word-break:break-word}',
-    '.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 12px}',
-    '.stat{background:#fff;border:1px solid #c9d3dd;border-radius:9px;padding:8px 9px}',
-    '.stat b{display:block;font:700 18px/1.1 Georgia,Palatino,serif}',
-    '.stat span{color:#5a6b80;font-size:11px}',
+    '.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:0 0 8px}',
+    '.stat{background:#fff;border:1px solid #c9d3dd;border-radius:9px;padding:4px 6px;min-width:0}',
+    '.stat b{display:block;font:700 15px/1.2 system-ui,sans-serif}',
+    '.stat span{display:block;color:#5a6b80;font-size:10.5px;line-height:1.1;overflow-wrap:anywhere}',
     '.warn{margin:0 0 12px;padding:8px 10px;border-radius:8px;background:#fff6e0;border:1px solid #f0d28a;color:#6b4e00;font-size:12px}',
     '.warn ul{margin:4px 0 0;padding-left:16px}',
     '.btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}',
@@ -54,25 +55,36 @@
     '#review-list em.soft{color:#4a5b70;background:#e9eef3}',
     '.act{margin:0 0 12px;padding:8px 10px;border-radius:8px;background:#e8f0fe;border:1px solid #bfd0fb;color:#1b3a9a;font-size:12px}',
     '.act ul{margin:5px 0 0;padding-left:16px;font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#23408f;word-break:break-all}',
+    'details.compact{margin:0 0 4px;border:1px solid #c9d3dd;border-radius:8px;background:#fff;font-size:11.5px;overflow:hidden}',
+    'details.compact summary{padding:5px 8px;cursor:pointer;font-weight:600;overflow-wrap:anywhere}',
+    'details.compact .warn,details.compact .act{margin:0;border:0;border-top:1px solid #d9e2ec;border-radius:0;max-height:116px;overflow:auto;overflow-wrap:anywhere;padding:6px 8px}',
+    '#view-done .ok{margin:0 0 7px;font-size:12px}',
+    '#view-done .btns{gap:5px;margin-top:5px}',
+    '#view-done button.primary{padding:9px 8px;font-size:12.5px}',
+    '#view-done button.sec{padding:7px 5px;font-size:11.5px;line-height:1.15}',
+    '#view-done .hint{margin:4px 0 0;font-size:10.5px}',
+    '#view-done #warning-details summary{background:#fff6e0;color:#6b4e00}',
+    '@media (max-width:360px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}',
     '@media (prefers-reduced-motion:reduce){.bar i{transition:none}}',
   ].join('');
 
   const PANEL_HTML =
     '<div class="card" id="card">' +
       '<header>' + LOGO_SVG +
-        '<div class="brand"><b>PageFossil</b><small>v' + VERSION + ' &middot; saves this page, every dropdown included</small></div>' +
+        '<div class="brand"><b>PageFossil</b><small>v' + VERSION + ' &middot; Offline page capture</small></div>' +
         '<button class="ib" id="min" title="Minimize" aria-label="Minimize">&#8211;</button>' +
         '<button class="ib" id="x" title="Close" aria-label="Close">&#215;</button>' +
       '</header>' +
 
       '<section id="view-idle">' +
-        '<p class="lead">Open any collapsed sections first, then capture. PageFossil opens each dropdown, reads every option, and saves one offline file.</p>' +
+        '<p class="lead">Open any collapsed sections first, then capture. Quick mode prioritizes all exposed lists, samples large dependency paths, and reports unverified coverage. Use Balanced or Extended for deeper capture.</p>' +
         '<div class="opts">' +
           '<label><input type="checkbox" id="o-menus"> Record menus &amp; toggles</label>' +
           '<label><input type="checkbox" id="o-iframes"> Include iframes</label>' +
           '<label><input type="checkbox" id="o-images"> Embed images</label>' +
           '<label><input type="checkbox" id="o-fonts"> Embed fonts</label>' +
           '<label title="Explore selections and conditional fields; potentially slow. Read-only network guard for selection changes."><input type="checkbox" id="o-recursive"> Deep form exploration</label>' +
+          '<label title="Re-scan unchanged custom lists instead of reusing their captured options; slower, useful for hidden dependencies."><input type="checkbox" id="o-verify"> Verify all lists (slower)</label>' +
           '<label title="Explore combinations of independent choices as well; may grow exponentially."><input type="checkbox" id="o-combinations"> Explore combinations (very slow)</label>' +
           '<label title="Allow page POST requests during deep exploration (may write data). Only enable on trusted forms."><input type="checkbox" id="o-branchpost"> Allow POST in deep mode</label>' +
           '<label title="Types a-z into empty type-ahead dropdowns. Slow."><input type="checkbox" id="o-typeahead"> Probe type-ahead (slow)</label>' +
@@ -80,6 +92,7 @@
           '<label title="Before clicking, you tick which menus PageFossil may open"><input type="checkbox" id="o-review"> Review menus first</label>' +
           '<label title="Answer confirm / alert / prompt with no and stop pop-up windows while clicking"><input type="checkbox" id="o-dialogs"> Block dialogs</label>' +
         '</div>' +
+        '<label class="row">Time budget <select id="o-budget"><option value="quick">Quick (90 sec)</option><option value="balanced">Balanced (4 min)</option><option value="extended">Extended (10 min)</option><option value="custom" hidden>Configured</option></select></label>' +
         '<label class="row">Output <select id="o-output"><option value="zip">ZIP: page + JSON + CSV</option><option value="html">Single HTML file</option></select></label>' +
         '<label class="row" title="The page\'s own code runs when PageFossil clicks. This limits what it can send.">While clicking <select id="o-net"><option value="writes">Block write requests</option><option value="strict">Read-only (allow only GET)</option><option value="off">Allow everything</option></select></label>' +
         '<button class="primary" id="go">Capture this page</button>' +
@@ -90,7 +103,7 @@
         '<div class="bar"><i id="bar"></i></div>' +
         '<div id="phase">Starting&hellip;</div>' +
         '<ul id="log"></ul>' +
-        '<button class="sec" id="cancel" style="width:100%">Cancel</button>' +
+        '<div class="btns"><button class="sec" id="finish">Finish with results</button><button class="sec" id="cancel">Cancel</button></div>' +
       '</section>' +
 
       '<section id="view-review" hidden>' +
@@ -103,8 +116,8 @@
       '<section id="view-done" hidden>' +
         '<p class="ok" id="doneline">Captured.</p>' +
         '<div class="stats" id="stats"></div>' +
-        '<div class="warn" id="warns" hidden></div>' +
-        '<div class="act" id="activity"></div>' +
+        '<details class="compact" id="warning-details" hidden><summary id="warning-summary">Warnings</summary><div class="warn" id="warns"></div></details>' +
+        '<details class="compact" id="activity-details"><summary id="activity-summary">Page activity</summary><div class="act" id="activity"></div></details>' +
         '<button class="primary" id="dl">Download</button>' +
         '<div class="btns">' +
           '<button class="sec" id="dl-html">HTML only</button>' +
@@ -112,7 +125,7 @@
           '<button class="sec" id="copy">Copy fields (JSON)</button>' +
           '<button class="sec" id="again">Capture again</button>' +
         '</div>' +
-        '<p class="hint" id="dlhint">If the browser blocked the automatic download, press Download.</p>' +
+        '<p class="hint" id="dlhint">Download manually if blocked.</p>' +
       '</section>' +
 
       '<section id="view-err" hidden>' +
@@ -130,7 +143,7 @@
 
     const host = document.createElement('div');
     host.setAttribute('data-pagefossil-ui', '');
-    host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+    host.style.cssText = 'all:initial;position:fixed;right:12px;bottom:12px;max-width:calc(100vw - 24px);z-index:2147483647;';
     const sh = host.attachShadow({ mode: 'open' });
     sh.innerHTML = '<style>' + PANEL_CSS + '</style>' + PANEL_HTML;
     (document.body || document.documentElement).appendChild(host);
@@ -143,6 +156,8 @@
     $('o-fonts').checked = !!base.inlineFonts;
     $('o-recursive').checked = root.PAGEFOSSIL_CONFIG?.recursiveForms !== false;
     $('o-combinations').checked = !!base.recursiveCombinations;
+    $('o-verify').checked = !!base.recursiveVerifyAll;
+    $('o-budget').value = base.captureMaxMs===DEFAULTS.captureMaxMs && base.recursiveMaxMs===DEFAULTS.recursiveMaxMs ? 'quick' : 'custom';
     $('o-branchpost').checked = !!base.recursiveAllowPost;
     $('o-typeahead').checked = !!base.typeaheadProbe;
     $('o-redact').checked = !!base.redactValues;
@@ -154,7 +169,8 @@
     const readOpts = () => ({
       recordToggles: $('o-menus').checked, includeIframes: $('o-iframes').checked,
       inlineImages: $('o-images').checked, inlineFonts: $('o-fonts').checked,
-      recursiveForms: $('o-recursive').checked, recursiveCombinations: $('o-combinations').checked, recursiveAllowPost: $('o-branchpost').checked,
+      ...($('o-budget').value==='quick'?{quickCapture:true,captureMaxMs:90000,recursiveMaxMs:35000,recursiveContextMaxMs:12000,cappedSearchMaxMs:35000,scrollMaxMs:35000,assetMaxMs:10000,recursiveSettleMs:900,scrollSettleMs:120,maxToggles:12}:$('o-budget').value==='extended'?{captureMaxMs:600000,recursiveMaxMs:360000,recursiveContextMaxMs:90000,scrollMaxMs:180000}:$('o-budget').value==='balanced'?{captureMaxMs:240000,recursiveMaxMs:120000}:{}),
+      recursiveVerifyAll: $('o-verify').checked, recursiveForms: $('o-recursive').checked, recursiveCombinations: $('o-combinations').checked, recursiveAllowPost: $('o-branchpost').checked,
       typeaheadProbe: $('o-typeahead').checked, redactValues: $('o-redact').checked,
       output: $('o-output').value,
       guardNetwork: $('o-net').value, blockDialogs: $('o-dialogs').checked, reviewCandidates: $('o-review').checked,
@@ -213,14 +229,18 @@
         stat(s.options, 'options saved') +
         stat(s.fields, 'form fields') +
         stat(s.toggles, 'menus recorded') +
-        stat(s.imagesInlined + '/' + s.images, 'images embedded') +
+        stat(s.imagesInlined + '/' + s.images, 'images saved') +
         stat(Math.round(res.html.length / 1024) + ' KB', 'page size');
       const w = $('warns');
+      $('warning-details').open = false; $('activity-details').open = false;
+      $('warning-details').hidden = !res.warnings.length;
+      $('warning-summary').textContent = res.warnings.length + ' warning(s) · tap to expand';
+      $('activity-summary').textContent = 'Page activity · ' + res.activity.total + ' request(s), ' + res.activity.dialogs.length + ' dialog(s)';
+      if (res.schema.recursive?.some(r=>r.status==='partial') || res.warnings.some(m=>/budget|partial|finished early/i.test(m))) $('doneline').textContent = 'Partial capture saved · ' + res.seconds + 's';
       if (res.warnings.length) {
         w.hidden = false; w.innerHTML = '<b>Heads up</b>';
         const ul = document.createElement('ul');
-        res.warnings.slice(0, 5).forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
-        if (res.warnings.length > 5) { const li = document.createElement('li'); li.textContent = '+ ' + (res.warnings.length - 5) + ' more in the browser console'; ul.appendChild(li); }
+        res.warnings.forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
         w.appendChild(ul);
       } else { w.hidden = true; }
       showActivity(res.activity);
@@ -230,7 +250,7 @@
 
     async function start() {
       if (busy) return;
-      busy = true; lastCfg = readOpts();
+      busy = true; lastCfg = readOpts(); $('finish').disabled=false;
       $('log').innerHTML = ''; setBar(0); $('phase').textContent = 'Starting\u2026'; view('run');
       try {
         const res = await run(lastCfg, { review: review, log: addLog, progress: (f, l) => { setBar(f); if (l) $('phase').textContent = l; } });
@@ -246,6 +266,7 @@
     $('go').onclick = start;
     $('again').onclick = () => view('idle');
     $('retry').onclick = () => view('idle');
+    $('finish').onclick = () => { finishCapture(); $('finish').disabled=true; $('phase').textContent='Finishing captured results…'; };
     $('cancel').onclick = () => { cancel(); $('phase').textContent = 'Cancelling\u2026'; };
     $('dl').onclick = () => { if (lastResult) saveResult(lastResult, lastCfg.output); };
     $('dl-html').onclick = () => { if (lastResult) saveResult(lastResult, 'html'); };

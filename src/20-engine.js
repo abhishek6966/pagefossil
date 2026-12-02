@@ -166,7 +166,8 @@
           candidates.add(p);
         }
         for (const e of l.querySelectorAll('*')) {
-          if (e.clientHeight && e.scrollHeight > e.clientHeight + 2) candidates.add(e);
+          // Option rows and their descendants are never scroll containers.
+          if (!e.closest(STRICT_OPTION_SEL) && e.clientHeight && e.scrollHeight > e.clientHeight + 2) candidates.add(e);
         }
       }
       const ranked = [...candidates].filter(e => e.isConnected && e.clientHeight > 0 && !e.matches(OPTION_SEL)).map(e => {
@@ -189,18 +190,18 @@
 
     // Do not rely on scrollHeight alone: virtualizers recycle rows, and paginated
     // menus may grow several seconds AFTER the bottom is first reached.
-    async function drainList(t, id, visit, listProvider) {
+    async function drainList(t, id, visit, listProvider, searchMode = false) {
       const options = new Set(), positions = new Set();
       let hasHierarchy = false, expected = 0, steps = 0, quietSince = 0, lastProbe = 0, lastProgress = Date.now();
       let prevSig = '', prevTarget = null, missingSince = 0, reason = 'observed-end';
       const started = Date.now();
       const stepDelay = Math.max(60, Number(cfg.scrollSettleMs) || 300);
       const idleMs = Math.max(500, Number(cfg.scrollIdleMs) || 4000);
-      const probeMs = Math.max(150, Math.min(idleMs / 2, Number(cfg.scrollProbeMs) || 1000));
+      const probeMs = Math.max(150, Math.min(searchMode || cfg.quickCapture ? 400 : idleMs / 2, Number(cfg.scrollProbeMs) || 1000));
       const loadingMs = Math.max(idleMs, Number(cfg.scrollLoadingMs) || 45000);
       const maxMs = Math.max(idleMs, Number(cfg.scrollMaxMs) || 900000);
       const maxSteps = Math.max(1, Number(cfg.scrollSteps) || 10000);
-      let bottomProbes = 0, initialized = false, lastCount = 0;
+      let bottomProbes = 0, initialized = false, lastCount = 0, jumped = false;
       const getLists = listProvider || (() => currentLists(byId(id) || t));
       function collect(lists) {
         rememberMenus(lists, byId(id) || t);
@@ -234,7 +235,7 @@
         while (true) {
           ctx.check();
           const now = Date.now();
-          if (now - started >= maxMs || steps >= maxSteps) { collect(getLists()); reason = 'safety-limit'; break; }
+          if (ctx.scanExpired() || now - started >= maxMs || steps >= maxSteps) { collect(getLists()); reason = ctx.scanExpired() ? 'capture-budget' : 'safety-limit'; break; }
           const lists = getLists();
           const sc = scrollTarget(lists);
           if (!sc) {
@@ -256,6 +257,7 @@
           const top = sc.scrollTop, height = sc.scrollHeight, viewport = sc.clientHeight;
           const atBottom = top + viewport >= height - 3;
           const sig = JSON.stringify([rows, height, viewport, Math.round(top), busy]);
+          if (options.size !== lastCount || sc !== prevTarget) jumped = false;
           if (sig !== prevSig || sc !== prevTarget || options.size !== lastCount) {
             quietSince = 0; bottomProbes = 0; lastProbe = 0; lastProgress = now;
           }
@@ -269,6 +271,19 @@
             await sleep(Math.min(probeMs, 300)); continue;
           }
           if (!atBottom) {
+            // Fully mounted, contiguous option rows already provide the whole current batch.
+            // Jump directly to the bottom to trigger pagination, but never jump a recycled
+            // virtual window whose mounted rows do not span the scroll range.
+            if (!visit && !jumped && !hasHierarchy && rows.length > 8) {
+              const mounted = optionNodes(lists).filter(n => sc.contains(n));
+              const box = sc.getBoundingClientRect();
+              const rects = mounted.map(n=>n.getBoundingClientRect()).sort((a,b)=>a.top-b.top);
+              let covered = 0, end = -Infinity, contiguous = true;
+              for(const r of rects) { if(end!==-Infinity && r.top>end+4) contiguous=false; covered+=Math.max(0,r.bottom-Math.max(r.top,end)); end=Math.max(end,r.bottom); }
+              if(contiguous && rects.length===rows.length && covered>=height-8 && rects[0].top<=box.top-top+8 && end>=box.top-top+height-8) {
+                jumped=true; probeBottom(sc); steps++; await sleep(stepDelay); continue;
+              }
+            }
             quietSince = 0; bottomProbes = 0;
             // Overlap viewports so rows in a recycled DOM window are never skipped.
             moveScroll(sc, Math.min(height - viewport, top + Math.max(1, Math.floor(viewport * 0.65))));
@@ -281,7 +296,12 @@
             continue;
           }
           if (!quietSince) quietSince = now;
-          if (now - quietSince >= idleMs && bottomProbes >= 3) {
+          // Short search results are already only a sampled view of a remote catalog.
+          // Keep the full lazy-load wait for scrollable / reported-long lists.
+          const shortList = height <= viewport + 3 && expected <= options.size;
+          const quietTarget = searchMode && (shortList || (cfg.quickCapture && jumped)) ? Math.min(idleMs, 1200) : cfg.quickCapture && shortList ? Math.min(idleMs, 1200) : idleMs;
+          const requiredProbes = cfg.quickCapture && shortList ? 2 : 3;
+          if (now - quietSince >= quietTarget && bottomProbes >= requiredProbes) {
             if (expected > (positions.size || options.size)) reason = 'reported-count-mismatch';
             break;
           }
@@ -328,7 +348,7 @@
     const finalEmpty = new Set();    // dropdowns that opened but say "Type to search" / "No options"
 
     async function openWith(id, strat, wait) {
-      let t = byId(id); if (!t) return { t: null, gone: true };
+      let t = byId(id); if (!t || ctx.scanExpired()) return { t: null, gone: true };
       await closeAll();                       // the previous dropdown MUST be closed first
       t = byId(id) || t;
       stale = new Set(visibleLists().filter(l => !BASE.has(l)));   // could not be closed: never attribute these to this dropdown
@@ -338,7 +358,7 @@
       try { strat(t); } catch (e) {}
       const t0 = Date.now();
       let sawList = false, notice = false;
-      while (Date.now() - t0 < wait || (Date.now() - t0 < cfg.scrollLoadingMs && listLoading(currentLists(t)))) {
+      while (!ctx.scanExpired() && (Date.now() - t0 < wait || (Date.now() - t0 < cfg.scrollLoadingMs && listLoading(currentLists(t))))) {
         await sleep(150);
         const ls = currentLists(t);
         if (ls.length) { sawList = true; notice = ls.some(l => EMPTY_NOTICE.test(txt(l))) && !listLoading(ls); }
@@ -349,8 +369,10 @@
     }
 
     async function captureOne(id, wait, retry) {
-      const order = retry ? (hint[id] !== undefined ? [hint[id]] : [0, 1]) : STRATEGIES.map((x, i) => i);
+      const all = STRATEGIES.map((x, i) => i);
+      const order = retry ? (hint[id] !== undefined ? [hint[id]] : [0, 1]) : hint[id] === undefined ? all : [hint[id], ...all.filter(i => i !== hint[id])];
       for (const idx of order) {
+        if (ctx.scanExpired()) break;
         const r = await openWith(id, STRATEGIES[idx], wait);
         if (r.gone) return [];
         if (!r.t) {
@@ -374,37 +396,48 @@
     const uniqArr = a => [...new Set(a)];
 
     // Type-ahead dropdowns show nothing until you type: try each letter and merge what appears.
-    async function probeTypeahead(id) {
+    async function probeTypeahead(id, seed = []) {
       let t = byId(id);
       if (!t || t.tagName !== 'INPUT') return [];
       const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set;
       const fire = v => { setter.call(t, v); t.dispatchEvent(new win.Event('input', { bubbles: true })); };
-      let acc = [], partial = null, steps = 0, hasHierarchy = false;
+      let acc = seed.slice(), partial = null, steps = 0, hasHierarchy = false;
+      const capped=seed.length>=cfg.suspiciousListCount;
+      const oldDeadline=ctx.stageDeadline;
+      if(capped)ctx.stageDeadline=Math.min(oldDeadline,Date.now()+cfg.cappedSearchMaxMs);
       const original = t.value;                 // put back exactly what was there, never leave the field emptied
       await closeAll();
       t.scrollIntoView({ block: 'center' });
       try { t.focus({ preventScroll: true }); } catch (e) {}
       try { fullClick(t); } catch (e) {}
       try {
-        for (const ch of (cfg.typeaheadLetters || '').split('')) {
+        const initials=new Set(seed.map(x=>x.trim().charAt(0).toLowerCase()));
+        const queries=[...new Set((cfg.typeaheadLetters||'').split(''))];
+        if(capped)queries.sort((a,b)=>Number(initials.has(a))-Number(initials.has(b)));
+        for (const ch of queries) {
+          if (ctx.scanExpired()) { partial = 'capture-budget'; break; }
+          const prior = JSON.stringify(readOptions(currentLists(t)));
           fire(ch);
           const t0 = Date.now();
           let got = [];
-          while (Date.now() - t0 < Math.min(cfg.openWaitMs, 1500)) {
+          while (!ctx.scanExpired() && (Date.now() - t0 < Math.max(cfg.openWaitMs, cfg.recursiveSearchWaitMs) || (Date.now() - t0 < cfg.scrollLoadingMs && listLoading(currentLists(t))))) {
             await sleep(150);
             got = readOptions(currentLists(t));
-            if (got.length) { await sleep(150); break; }
+            if (got.length && (JSON.stringify(got)!==prior || Date.now()-t0>=Math.max(cfg.openWaitMs,cfg.recursiveSearchWaitMs)-150) && !listLoading(currentLists(t))) { await sleep(150); break; }
           }
           if (got.length) {
-            const result = await drainList(t, id);
+            const result = await drainList(t, id, null, null, true);
             acc = uniqArr(acc.concat(got, result.options)); steps += result.steps; hasHierarchy ||= result.hasHierarchy;
             if (result.reason !== 'observed-end') partial = result.reason;
+            if(capped && result.options.length>=cfg.suspiciousListCount)partial='search-result-may-be-capped';
           }
         }
       } finally {
         try { fire(original); } catch (e) {}
+        ctx.stageDeadline=oldDeadline;
       }
-      if (acc.length) noteCapture(id, { options: acc, reason: partial || 'observed-end', steps, hasHierarchy }, true);
+      if(capped)partial=partial||'possible-server-cap-search-coverage-unverified';
+      if (acc.length || partial) noteCapture(id, { options: acc, reason: partial || 'observed-end', steps, hasHierarchy }, true);
       await closeAll();
       return acc;
     }
@@ -414,14 +447,27 @@
     const captureInfo = {};
     let ids = [];
     const TOGGLES = [];
+    // A prior flat PageFossil export already has its option catalog. Read JSON only;
+    // never treat the saved catalog as evidence that the live website is complete.
+    let savedOptions = null;
+    if (/^(file:|about:|blob:)$/.test(win.location.protocol)) {
+      const scripts=[...doc.querySelectorAll('script:not([src])')];
+      const data=scripts.find(x=>/^\s*window\.__DD_OPTS=/.test(x.textContent));
+      if(data && scripts.some(x=>x.textContent.includes('window.__DD_OPTS')&&x.textContent.includes('dd-popup')&&x!==data) && !/window\.__DD_(?:STYLE|TOGGLES|HIERARCHY)|window\.__PF_RECURSIVE/.test(data.textContent)) {
+        try { const raw=data.textContent.trim().match(/^window\.__DD_OPTS=(\{[\s\S]*\});$/)?.[1];
+          const parsed=JSON.parse(raw); if(Object.entries(parsed).every(([k,v])=>/^dd[\w-]+$/.test(k)&&Array.isArray(v)&&v.every(x=>typeof x==='string')))savedOptions=parsed;
+        } catch(_){}
+      }
+    }
 
     /* ============ public: prepare ============ */
     async function prepare() {
       guard();
       ctx.disposers.push(installGuards(win, ctx));      // log + block writes / dialogs for the whole capture
+      if(savedOptions){doc.querySelectorAll('.dd-popup').forEach(e=>managedMenus.add(e));return;}
       if (isMain && cfg.preScroll) {
         const y0 = win.scrollY;
-        for (let i = 0, y = 0; i < 80 && y < doc.documentElement.scrollHeight; i++, y += win.innerHeight * 0.8) {
+        for (let i = 0, y = 0; i < 80 && !ctx.scanExpired() && y < doc.documentElement.scrollHeight; i++, y += win.innerHeight * 0.8) {
           win.scrollTo(0, y); await sleep(120);
         }
         win.scrollTo(0, doc.documentElement.scrollHeight); await sleep(300);
@@ -434,8 +480,13 @@
 
     /* ============ public: captureDropdowns ============ */
     async function captureDropdowns(p0, p1) {
+      if(savedOptions){
+        for(const t of doc.querySelectorAll('[data-ddid]')){const id=t.getAttribute('data-ddid');if(ids.includes(id))continue;ids.push(id);store[id]=savedOptions[id]||[];captureInfo[id]={status:'saved-unverified',reason:'previous-offline-catalog'};}
+        ctx.warn('Existing offline HTML: reused saved options only. Missing live server choices cannot be recovered from this file.');
+        return;
+      }
       const triggers = uniqArr([...doc.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="tree"], input[aria-autocomplete]')]
-        .filter(e => e.tagName !== 'SELECT' && !e.closest('[aria-hidden="true"]') && !isExcluded(e)));
+        .filter(e => e.tagName !== 'SELECT' && !e.closest('[aria-hidden="true"]') && !e.closest('[role="listbox"], [role="tree"], [role="menu"]') && !isExcluded(e)));
       ids = [];
       triggers.forEach((t, i) => {
         const id = 'dd' + (i + 1); ids.push(id);
@@ -449,6 +500,8 @@
       let done = 0;
       for (const pass of [1, 2]) {                               // pass 2 retries empties with more patience
         for (const id of ids) {
+          if (ctx.scanExpired()) { if (!captureInfo[id]) captureInfo[id] = {status:'partial',reason:'capture-budget'}; continue; }
+          if (!visible(byId(id)) || byId(id)?.disabled || byId(id)?.getAttribute('aria-disabled')==='true') { if(!captureInfo[id])captureInfo[id]={status:'not-captured',reason:'hidden-or-disabled'}; done++; continue; }
           if ((store[id] && store[id].length) || (pass === 2 && finalEmpty.has(id))) { done++; continue; }
           try { store[id] = await captureOne(id, cfg.openWaitMs * (pass === 1 ? 1 : 2.5), pass === 2); }
           catch (e) { if (String(e && e.message) === 'cancelled') throw e; store[id] = []; }
@@ -456,14 +509,19 @@
           if (pass === 1 || !store[id].length) ctx.log('  ' + id + ' (pass ' + pass + '): ' + store[id].length + ' options');
         }
       }
-      if (cfg.typeaheadProbe) {
+      if (cfg.typeaheadProbe || cfg.suspiciousListCount > 0) {
         for (const id of ids) {
-          if (store[id] && store[id].length) continue;
+          if (ctx.scanExpired()) break;
+          const t=byId(id), previous=store[id]||[];
+          const capped=cfg.suspiciousListCount>0 && previous.length>=cfg.suspiciousListCount && t?.tagName==='INPUT' && t.getAttribute('aria-autocomplete')!=='none';
+          if (!visible(t) || t?.disabled || t?.tagName!=='INPUT' || (!capped && (previous.length || !cfg.typeaheadProbe))) continue;
           ctx.log('  probing type-ahead for ' + id + ' ...');
-          try { store[id] = await probeTypeahead(id); } catch (e) { if (String(e && e.message) === 'cancelled') throw e; store[id] = []; }
+          try { store[id] = await probeTypeahead(id, previous); } catch (e) { if (String(e && e.message) === 'cancelled') throw e; store[id] = previous; }
           ctx.log('  ' + id + ' (type-ahead): ' + store[id].length + ' options');
         }
       }
+      for(const id of ids){const n=store[id]?.length||0;if(cfg.suspiciousListCount>0&&n>=cfg.suspiciousListCount&&captureInfo[id]?.status==='observed-end'&&byId(id)?.tagName==='INPUT'&&byId(id).getAttribute('aria-autocomplete')!=='none'){captureInfo[id]={...captureInfo[id],status:'partial',reason:'possible-server-cap-not-verified'};ctx.warn('Large searchable dropdown '+id+' may be capped; search recovery was not verified.');}}
+      if (ctx.scanExpired()) ctx.warn('Dropdown exploration budget reached; unvisited lists are marked partial.');
       await closeAll();
     }
 
@@ -471,29 +529,39 @@
     async function captureContext(t, id) {
       t.setAttribute('data-ddid', id);
       const ctl = t.closest('[class*="control"]'); if (ctl) ctl.setAttribute('data-ddwrap', id);
-      delete hint[id]; finalEmpty.delete(id); delete captureInfo[id];
+      finalEmpty.delete(id); delete captureInfo[id];
       if (t.disabled || t.getAttribute('aria-disabled') === 'true') return { options: [], status: 'disabled' };
-      let options = await captureOne(id, cfg.openWaitMs, false);
-      if (!options.length && cfg.recursiveSearch && t.tagName === 'INPUT') options = await probeTypeahead(id);
-      return { options, status: captureInfo[id]?.status || 'not-captured', detail: captureInfo[id] || null };
+      const previousDeadline = ctx.stageDeadline;
+      // Bound a context scan independently so one slow control cannot consume every branch.
+      ctx.stageDeadline = Math.min(previousDeadline, Date.now() + cfg.recursiveContextMaxMs);
+      try {
+        let options = await captureOne(id, cfg.openWaitMs, false);
+        if (!options.length && !ctx.scanExpired() && cfg.recursiveSearch && t.tagName === 'INPUT') options = await probeTypeahead(id);
+        if (ctx.scanExpired() && !captureInfo[id]) captureInfo[id] = {status:'partial',reason:'capture-budget'};
+        return { options, status: captureInfo[id]?.status || 'not-captured', detail: captureInfo[id] || null };
+      } finally { ctx.stageDeadline = previousDeadline; }
     }
     function optionNodes(lists) {
       return [...new Set(lists.flatMap(l => {
         let a = [...l.querySelectorAll(STRICT_OPTION_SEL + ', [role="treeitem"]')];
         if (!a.length) a = [...l.querySelectorAll(OPTION_SEL)];
-        return a.filter(n => visible(n) && !NO_RESULTS.test(optionLabel(n)) && optionLabel(n) && !a.some(o=>o!==n&&o.contains(n)&&expandable(o)));
+        const members=new Set(a);
+        return a.filter(n => {const label=optionLabel(n); if(!visible(n)||!label||NO_RESULTS.test(label))return false; for(let p=n.parentElement;p&&p!==l;p=p.parentElement)if(members.has(p)&&expandable(p))return false; return true;});
       }))];
     }
     function optionLabel(n) {
+      const aria=n.getAttribute('aria-label'); if(aria)return aria.trim();
+      if(!n.querySelector('[role="group"], [role="listbox"], [role="menu"], [role="tree"], [role="option"], [role="treeitem"]'))return (n.textContent||'').trim();
       const c = n.cloneNode(true);
       c.querySelectorAll('[role="group"], [role="listbox"], [role="menu"], [role="tree"], [role="option"], [role="treeitem"]').forEach(x => x.remove());
       return (n.getAttribute('aria-label') || c.textContent || '').trim();
     }
-    const expandable = n => /^(true|menu|listbox|tree|grid)$/.test(n.getAttribute('aria-haspopup') || '') || n.hasAttribute('aria-expanded') || !!n.querySelector('[role="group"], [role="menu"], [role="listbox"]');
+    const expandable = n => /^(true|menu|listbox|tree|grid)$/.test(n.getAttribute('aria-haspopup') || '') || n.hasAttribute('aria-expanded') || n.getAttribute('data-has-children') === 'true' || !!n.querySelector('[role="group"], [role="menu"], [role="listbox"]');
     function allowedOption(n) { return !n.disabled && n.getAttribute('aria-disabled') !== 'true' && !isExcluded(n) && !n.closest('a[href], button[type="submit"], button[type="reset"]'); }
     async function openContext(t, id) {
       const order = hint[id] === undefined ? STRATEGIES : [STRATEGIES[hint[id]], ...STRATEGIES.filter((_, i) => i !== hint[id])];
       for (const strat of order) {
+        if (ctx.scanExpired()) break;
         const r = await openWith(id, strat, cfg.openWaitMs);
         if (r.t || r.sawList) return byId(id) || t;
       }
@@ -506,15 +574,32 @@
     // Exact label search across a virtualized list, with optional type-ahead fallback.
     async function findOption(t, id, label, provider) {
       let match = null, ambiguous = false;
-      await drainList(t, id, ls => {
+      const scan = ls => {
         const candidates = optionNodes(ls).filter(n => optionLabel(n) === label);
         if (candidates.length > 1) { ambiguous = true; return true; }
         match = candidates[0] || null; return !!match;
-      }, provider);
-      if (ambiguous) return null;
-      if (!match && !provider && t.tagName === 'INPUT') {
-        setSearch(t, label); await sleep(Math.max(cfg.openWaitMs, 500));
-        await drainList(t, id, ls => { const a = optionNodes(ls).filter(n => optionLabel(n) === label); if (a.length > 1) { ambiguous = true; return true; } match = a[0] || null; return !!match; });
+      };
+      const lists = () => provider ? provider() : currentLists(byId(id) || t);
+      if (scan(lists())) return !ambiguous && allowedOption(match) ? match : null;
+      // Search first for type-ahead controls with no visible choices. Avoid a complete
+      // empty-list traversal before every exact selection.
+      const search = async () => {
+        t = byId(id) || t;
+        if (t.tagName !== 'INPUT' || provider || ctx.scanExpired()) return;
+        setSearch(t, label);
+        const until = Date.now() + Math.max(cfg.openWaitMs, cfg.recursiveSearchWaitMs);
+        while (!ctx.scanExpired() && Date.now() < until) {
+          await sleep(120); if (scan(lists())) return;
+        }
+        if (!ctx.scanExpired() && optionNodes(lists()).length) await drainList(t, id, scan);
+      };
+      if (!provider && t.tagName === 'INPUT' && (!optionNodes(lists()).length || captureInfo[id]?.status === 'search-probed' || (store[id]?.length||0)>=100)) {
+        const original=t.value; await search();
+        if(!match&&!ambiguous&&!ctx.scanExpired()&&original!==t.value){setSearch(t,original);await sleep(Math.min(cfg.recursiveSearchWaitMs,500));await drainList(t,id,scan,provider);}
+      }
+      else {
+        await drainList(t, id, scan, provider);
+        if (!match && !ambiguous) await search();
       }
       return !ambiguous && match && allowedOption(match) ? match : null;
     }
@@ -535,14 +620,44 @@
       if (!provider().length) { fullClick(n); await sleep(cfg.recursiveSettleMs); }
       return provider;
     }
-    async function followMenuPath(t, id, path, pickLeaf) {
+    async function followMenuPath(t, id, path, pickLeaf, discover) {
       t = await openContext(t, id); if (!t) return null;
       let provider;
       for (let i = 0; i < path.length; i++) {
+        if (ctx.scanExpired()) { await closeAll(); return null; }
         const n = await findOption(t, id, path[i], provider);
         if (!n) { await closeAll(); return null; }
-        if (i === path.length - 1 && pickLeaf) { fullClick(n); await closeAll(); return true; }
-        if (!expandable(n)) { await closeAll(); return null; }
+        if (i === path.length - 1 && pickLeaf) {
+          if (discover && !expandable(n)) {
+            const old = new Set(visibleLists());
+            const prev = optionNodes(provider ? provider() : currentLists(t)).map(optionLabel).join('\0');
+            const before = selectedContext(t);
+            fullClick(n);
+            // Some widgets expose a new menu without aria-haspopup/expanded.
+            const childLists = () => {
+              const fresh = visibleLists().filter(l => !old.has(l) && !BASE.has(l));
+              if (fresh.length) return fresh.filter(l => !fresh.some(o => o !== l && l.contains(o)));
+              const current = provider ? provider() : currentLists(byId(id) || t);
+              return optionNodes(current).map(optionLabel).join('\0') !== prev ? current : [];
+            };
+            await sleep(120);
+            const until = Date.now() + cfg.recursiveSearchWaitMs;
+            while (!ctx.scanExpired() && Date.now() < until && visibleLists().some(l => !BASE.has(l) || managedMenus.has(l))) {
+              const lists = childLists();
+              if (selectedContext(byId(id) || t) === path[i] && before !== path[i]) break;
+              if (optionNodes(lists).length) {
+                const entries = new Map();
+                const result = await drainList(t, id, ls => { for(const row of optionNodes(ls)){const label=optionLabel(row); entries.set(label,{label,expandable:expandable(row),disabled:!allowedOption(row)});} return false; }, childLists);
+                await closeAll();
+                return {drill:[...entries.values()],status:result.reason};
+              }
+              await sleep(120);
+            }
+          } else fullClick(n);
+          await closeAll(); return true;
+        }
+        // Earlier steps are already observed hierarchy paths, including implicit submenus.
+        if (!expandable(n) && !discover && !pickLeaf) { await closeAll(); return null; }
         provider = await enterSubmenu(t, id, n, provider);
       }
       return { t, provider };
@@ -550,6 +665,7 @@
     async function captureHierarchy(t, id) {
       const trees = [], todo = [[]]; let count = 0, partial = false;
       while (todo.length) {
+        if (ctx.scanExpired()) { partial = true; break; }
         ctx.check();
         const path = todo.shift();
         if (++count > cfg.recursiveMaxMenuBranches || path.length > cfg.recursiveMaxDepth) { partial = true; break; }
@@ -575,7 +691,7 @@
       }
       return { nodes: trees, status: partial ? 'partial' : 'observed-end' };
     }
-    async function selectContext(t, id, path) { return !!(await followMenuPath(t, id, path, true)); }
+    async function selectContext(t, id, path, discover = false) { const result = await followMenuPath(t, id, path, true, discover); return discover ? result : !!result; }
     function selectedContext(t) {
       const ctl = t.closest('[class*="control"]') || t.parentElement;
       const sv = ctl && ctl.querySelector('[class*="single-value"], [class*="singleValue"], [data-selected-value]');
@@ -600,6 +716,7 @@
     // We watch exactly which attributes / nodes change when the menu opens, then replay that
     // in the saved file. Works for click-opened AND hover-opened menus.
     async function recordToggles(p0, p1) {
+      if (ctx.scanExpired()) { ctx.warn('Menu recording skipped at the capture budget.'); return; }
       const IGNORE = new Set(['data-ddid', 'data-ddwrap', 'data-ddm', 'data-ddadd']);
       let mCount = 0, aCount = 0, eN = 0;
       const elIds = new WeakMap();
@@ -651,17 +768,20 @@
       let chosen = list.filter(c => !c.risky);
       const skipped = list.length - chosen.length;
       if (isMain && cfg.reviewCandidates && ctx.hooks && typeof ctx.hooks.review === 'function' && list.length) {
-        const keep = new Set(await ctx.hooks.review(list.map((c, i) => ({ id: i, label: c.label, weak: c.weak, risky: c.risky }))));
+        let timer;
+        const keep = new Set(await Promise.race([ctx.hooks.review(list.map((c, i) => ({ id: i, label: c.label, weak: c.weak, risky: c.risky }))),new Promise(resolve=>{timer=setTimeout(()=>{ctx.warn('Menu review timed out; unapproved menus skipped.');resolve([]);},Math.max(0,ctx.scanDeadline-Date.now()));})]).finally(()=>clearTimeout(timer))); 
         ctx.check();
         chosen = list.filter((c, i) => keep.has(i));
       } else if (skipped) {
         ctx.log('Skipped ' + skipped + ' button(s) that look like actions: ' + list.filter(c => c.risky).map(c => '"' + c.label + '"').join(', '));
       }
       const cands = chosen.map(c => c.el).slice(0, cfg.maxToggles);
+      if(chosen.length>cands.length)ctx.warn('Menu candidate limit reached; '+(chosen.length-cands.length)+' menus not tested.');
       ctx.log('Checking ' + cands.length + ' possible menu(s) / toggle(s)');
 
       let k = 0;
       for (const trig of cands) {
+        if (ctx.scanExpired()) { ctx.warn('Menu recording stopped at the capture budget.'); break; }
         prog(p0 + (p1 - p0) * (++k / Math.max(1, cands.length)), 'Recording menus');
         if (TOGGLES.some(t => { const r = doc.querySelector('[data-ddm="' + t.trig + '"]'); return r && (r.contains(trig) || trig.contains(r)); })) continue;
         let rec = null;
@@ -699,6 +819,7 @@
 
     /* ============ public: cleanup helpers ============ */
     function untag() {
+      if(savedOptions)return;
       doc.querySelectorAll('[data-ddid]').forEach(e => e.removeAttribute('data-ddid'));
       doc.querySelectorAll('[data-ddwrap]').forEach(e => e.removeAttribute('data-ddwrap'));
       doc.querySelectorAll('[data-ddm]').forEach(e => e.removeAttribute('data-ddm'));
@@ -706,6 +827,7 @@
     }
 
     return {
+      get savedOptions(){return !!savedOptions;},
       prepare: prepare,
       captureDropdowns: captureDropdowns,
       recordToggles: recordToggles,

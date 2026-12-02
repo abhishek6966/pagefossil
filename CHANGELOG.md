@@ -3,6 +3,24 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## 1.3.3 — Quick capture
+
+- Add a default Quick panel preset (90-second shared interaction budget, 35-second recursion and capped-search allowances).
+- Bulk-read contiguous mounted rows and jump to the pagination boundary; preserve overlapping steps for virtual lists.
+- Reduce repeated option-node traversal and use bounded type-ahead probing for suspiciously large result sets, with partial-coverage reporting.
+- Sample large apparently independent dependency paths in Quick mode only; keep Balanced and Extended modes for deeper exploration.
+- Read previously saved legacy flat catalogs directly without recapturing their dropdowns; mark as unverified.
+- Bound menu-review waiting and report candidate truncation. Preserve existing offline replay and compact UI.
+- Update documentation and generated extension/bookmarklet artifacts.
+
+## [1.3.2] - 2026-12-01
+
+- Compact, viewport-constrained results card with collapsible warnings and activity, smaller stats and retained download actions.
+- Shared interactive deadlines across list traversal, type-ahead search, nested menus and recursive stages; bounded rollback and asset fetches.
+- Exact-label search selection, observed implicit submenu paths, and targeted dependency exploration with optional full verification.
+- Balanced and extended capture budgets; Finish with results exports partial data without waiting for every branch.
+- New regression fixture for delayed search-only nested choices, deadline enforcement and short-screen results.
+
 ## [1.3.1] - 2026-11-29
 
 - Separate captured option data from the original live dropdown DOM. Remove tracked popup/listbox shells from saved HTML and conditional state fragments even if the source page ignores close events.

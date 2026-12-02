@@ -2,7 +2,9 @@
 
 <img src="assets/readme-hero.gif" alt="PageFossil — Capture the page. Preserve the choices. Animated illustration of the capture engine." width="100%">
 
-[![Version](https://img.shields.io/badge/version-1.3.1-2a55f5?style=flat-square)](CHANGELOG.md)
+</div>
+
+[![Version](https://img.shields.io/badge/version-1.3.3-2a55f5?style=flat-square)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-15a69a?style=flat-square)](LICENSE)
 ![Chrome extension](https://img.shields.io/badge/Chromium-Manifest_V3-2a55f5?style=flat-square)
 ![Local capture](https://img.shields.io/badge/capture-local-f5b93a?style=flat-square)
@@ -16,8 +18,6 @@ Explore dropdowns, lazy-loaded lists and conditional fields. Save a replayable o
 
 <sub>Animated graphics are local repository assets. <a href="assets/readme-hero.png">Static header</a> · <a href="CHANGELOG.md">Release history</a></sub>
 
-</div>
-
 ---
 
 ## Watch the demo
@@ -26,12 +26,19 @@ Explore dropdowns, lazy-loaded lists and conditional fields. Save a replayable o
 
 **[▶ Watch the full 54-second demo](https://abhishek6966.github.io/pagefossil/#watch)** · [MP4 in the repository](docs/assets/pagefossil-demo.mp4) · [Try the interactive demo](https://abhishek6966.github.io/pagefossil/demo.html)
 
-The GIF plays directly in this README. The full MP4 plays in the GitHub Pages video player; the repository copy is also available if Pages is not yet deployed. The walkthrough combines product screenshots and illustrative animations.
+The GIF plays directly in this README. The video illustrates v1.3.1; the v1.3.2 capture budget and compact result panel are described below. The full MP4 plays in the GitHub Pages video player; the repository copy is also available if Pages is not yet deployed. The walkthrough combines product screenshots and illustrative animations.
 
-## What's new in v1.3.1
+## What's new in v1.3.3
+
+**Quick capture:** The new default panel preset prioritizes obtaining the exposed form fields and option lists. For fully mounted contiguous rows it reads the batch directly and scrolls to the bottom to trigger further pagination; recycled virtual lists still use overlapping scroll steps. Large searchable lists (500 or more labels by default) are treated as potentially capped and probed through the normal UI, prioritizing initials absent from the initial list. This is a heuristic, not a guarantee of server catalog completeness. Quick mode uses shorter idle waits and samples three stable selection paths in large apparently flat catalogs before deferring additional branches. All observed labels remain in the export, and unverified coverage is reported. Choose Balanced or Extended and Verify all lists for slower, broader exploration. The time budgets govern interactions, not exact end-to-end download duration.
+
+An older flat PageFossil HTML file containing its saved option data can be re-read without scanning the dropdowns. No missing live choices can be recovered from that offline file. Capture the original website to discover additional options.
+
 
 | Release | Capability |
 | --- | --- |
+| **1.3.3 — Quick capture** | Bulk reads contiguous mounted lists, jumps to pagination boundaries, prioritizes missing initials in potentially capped search lists, samples large flat dependency catalogs in Quick mode, and directly reuses legacy offline option data. |
+| **1.3.2 — bounded exploration and compact results** | Shared interactive deadline, per-context budgets, implicit nested menu discovery, targeted branch exploration, exact search selection, compact result card and Finish with results. |
 | **1.3.1 — clean offline replay** | Captured dropdowns start closed; one reconstructed dropdown opens at a time. Search, keyboard controls, viewport-aware positioning and nested-state cleanup. |
 | **1.3.0 — recursive exploration** | Follow dependent dropdowns, nested ARIA menus, conditional fields and optional combinations. Export observed branch dependencies and replay them offline. |
 | **1.2.0 — deep list traversal** | Scroll overlapping viewports, wait for additional batches, collect virtualized rows, repeatedly check the bottom and report partial results. |
@@ -73,6 +80,8 @@ Install the [Chrome extension](#option-b-chrome-extension) (recommended), or use
 | **Include iframes** | On for accessible same-origin embedded forms. |
 | **Embed images / Embed fonts** | On for better offline visual fidelity. |
 | **Deep form exploration** | On for nested dropdowns, dependent choices and conditional fields. Default in the browser panel. |
+| **Time budget** | Quick (default in panel): 90-second interaction budget, including up to 35 seconds for recursion, and up to 35 seconds for capped-list probing. Quick samples large apparently independent branches; use Balanced or Extended for broader verification. Balanced: 4-minute interaction budget, including up to 2 minutes of recursive exploration. Extended: 10 minutes, including up to 6 minutes of recursive exploration. Packaging and bounded rollback may add time. |
+| **Verify all lists (slower)** | Re-scan unchanged custom lists rather than reusing known lists. Use when hidden dependencies may exist; still bounded. |
 | **Explore combinations (very slow)** | Optional: turn on when independent selections can interact. Expect many branches and longer captures. |
 | **Probe type-ahead (slow)** | On for dropdowns that show results only after typing; samples search queries rather than guaranteeing a full catalog. |
 | **Redact my answers** | On before sharing; reduces copied form values but does not remove every possible personal detail. |
@@ -84,13 +93,17 @@ Install the [Chrome extension](#option-b-chrome-extension) (recommended), or use
 ### 3. Capture the page
 
 1. Click **Capture this page**. If a review screen appears, untick any risky or unnecessary menus and click **Click the ticked menus** (or **Skip menu recording**).
-2. Keep the page open while PageFossil explores available choices. Large school lists and dependent forms may take substantially longer than simple pages; avoid interacting with the live form during capture.
-3. On the finish screen, inspect the field/option counts, warnings and activity report. A partial capture is not evidence that every option was found.
+2. Keep the page open while PageFossil explores available choices. Large school lists and dependent forms may take longer than simple pages. Avoid interacting with the live form. **Finish with results** ends further exploration, attempts to restore selections and exports the observed data; **Cancel** discards the current capture. The time budget bounds interactive scanning, not manual review, browser stalls, rollback or packaging.
+3. On the compact finish screen, inspect field/option counts and expand the warnings or page activity rows. The card fits the viewport and scrolls internally when needed. A partial capture is not evidence that every option was found.
 4. Click **Download** if the automatic download was blocked. You can also choose **HTML only**, **Preview**, **Copy fields (JSON)** or **Capture again**.
 
 ### 4. Access and use your saved page
 
-For a ZIP, extract it first, then double-click `page.html` to open it in Chrome, Edge or another compatible browser. All managed custom dropdowns start closed. Click a field to open its saved list, type to search, use the keyboard, or select a parent value to replay the captured child state. Click outside or press Escape to dismiss. You can fill the offline copy for inspection, but it is **not a live job application and does not submit to the original site**. Recapture any older HTML with v1.3.1 to receive its closed-menu fix.
+For a ZIP, extract it first, then double-click `page.html` to open it in Chrome, Edge or another compatible browser. All managed custom dropdowns start closed. Click a field to open its saved list, type to search, use the keyboard, or select a parent value to replay the captured child state. Click outside or press Escape to dismiss. You can fill the offline copy for inspection, but it is **not a live job application and does not submit to the original site**. Recapture any older HTML with v1.3.2 to receive the closed-menu and bounded-exploration fixes.
+
+### Compact results panel (v1.3.2)
+
+<p align="center"><img src="assets/readme-compact-v132.png" alt="PageFossil v1.3.2 results panel on a 500 by 380 viewport, with compact stats and collapsed warnings" width="500"></p>
 
 ## Understanding your download
 
@@ -205,7 +218,7 @@ node cli/pagefossil-cli.mjs --urls urls.txt --click "#accept-cookies" --auth sta
 
 ## The control panel
 
-> The first screenshot is the actual v1.3.1 capture panel, taken in Chromium on the bundled demo. The progress, review and result screenshots are from earlier versions; the animations are explanatory illustrations, not live recordings.
+> The first screenshot is the previous v1.3.1 capture panel, taken in Chromium on the bundled demo. The progress, review and result screenshots are from earlier versions; the animations are explanatory illustrations, not live recordings.
 
 <p align="center">
   <img src="assets/readme-panel-v131.png" alt="PageFossil v1.3.1 panel with deep form exploration settings" width="32%">
@@ -225,12 +238,15 @@ The **review step** (on by default in the panel) shows the menus PageFossil is a
 
 ## What it handles
 
-The project contains automated tests for these patterns, including the [demo page](docs/demo.html), recursive fixtures and closed-menu regression fixtures. This table describes implemented coverage, not a claim that every browser or live website has been verified. The complete suite was not rerun for this documentation-only update.
+The project contains automated tests for these patterns, including the [demo page](docs/demo.html), recursive fixtures and closed-menu regression fixtures. This table describes implemented coverage, not a claim that every browser or live website has been verified. The v1.3.2 targeted browser checks use local fixtures; live job application sites are not verified.
 
 | Pattern | Status |
 |---|---|
 | Recursive dependent dropdowns and conditional fields | Targeted fixture coverage |
 | Nested ARIA menu / tree paths and offline replay | Targeted fixture coverage |
+| Search-only unmarked nested menus | New v1.3.2 regression fixture |
+| Stalled loading and shared scan deadline | New v1.3.2 regression fixture |
+| Compact results on short screens | New v1.3.2 regression fixture |
 | Stale dropdown cleanup and single-popup offline behavior | Targeted fixture coverage |
 | Delayed list loading and virtualized rows | Targeted fixture coverage (124 and 420 options in regression fixtures) |
 | Native `<select>` and `<select multiple>` | Tested |
@@ -275,7 +291,13 @@ Set them in the panel, in `window.PAGEFOSSIL_CONFIG` before loading the script, 
 | `recursiveMaxBranches` | `2000` | Selection attempt limit |
 | `recursiveMaxMenuBranches` | `1000` | Nested menu branch limit |
 | `recursiveMaxDepth` | `16` | Maximum recursive depth |
-| `recursiveMaxMs` | `1800000` | Overall recursive time budget (30 minutes) |
+| `recursiveMaxMs` | `120000` | Recursive stage budget (2 minutes) |
+| `captureMaxMs` | `240000` | Shared interaction budget across the capture (4 minutes) |
+| `recursiveContextMaxMs` | `35000` | One contextual option scan |
+| `recursiveSearchWaitMs` | `1800` | Exact search result polling window |
+| `recursiveVerifyAll` | `false` | Re-scan unchanged custom controls when true |
+| `restoreMaxMs` | `12000` | Bounded selection rollback allowance |
+| `assetTimeoutMs` / `assetMaxMs` | `10000` / `30000` | Per-asset / shared asset embedding time budget |
 | `recursiveMaxBytes` | `40000000` | Approximate graph storage budget |
 | `recursiveSettleMs` | `1800` | Wait for conditional state changes |
 | `recursiveLoadingMs` | `45000` | Maximum loading wait |
@@ -291,7 +313,7 @@ Set them in the panel, in `window.PAGEFOSSIL_CONFIG` before loading the script, 
 | `scrollIdleMs` | `4000` | Require this much quiet time at the bottom plus at least three bottom checks |
 | `scrollProbeMs` | `1000` | Interval for repeated bottom scroll/wheel events |
 | `scrollLoadingMs` | `45000` | Maximum time without progress when a loading indicator remains visible |
-| `scrollMaxMs` | `900000` | Maximum time for an individual list traversal (15 minutes) |
+| `scrollMaxMs` | `90000` | Maximum time for an individual list traversal (90 seconds), also subject to shared budget |
 | `preScroll` | `true` | Scroll the page once first so lazy content loads |
 | `maxToggles` | `60` | How many menu candidates to test |
 | `extraTriggers` | `[]` | Extra CSS selectors for menus the script misses, e.g. `['.my-lang-btn']` |
@@ -352,12 +374,14 @@ Start immediately instead of showing the panel: `window.PAGEFOSSIL_CONFIG = { au
 
 **Closed-state offline export (v1.3.1)** — Original transient dropdown menus are excluded from the saved DOM and recursive branch fragments. Captured option data is retained; opening a field recreates a single popup with captured typography and spacing, local search, keyboard navigation and outside-click dismissal. This reproduces captured interactions, not arbitrary live site scripts or server functionality. Regenerate older HTML exports with the updated version.
 
+**Bounded recursive exploration (v1.3.2)** — Exact-label search avoids draining an empty list before selecting a known result. The engine recognizes observed submenu transitions even without explicit ARIA hierarchy hints, reuses known lists in stable contexts, prioritizes newly introduced or changed dependent fields, and prevents independent fields from multiplying into unnecessary combinations by default. Enable Verify all lists or Explore combinations for broader but slower exploration. Unvisited, failed and uncertain branches are reported, not asserted complete. A shared deadline applies inside scroll, search, menu and recursion loops; Finish with results requests early completion and bounded rollback. Asset fetches also have time limits.
+
 **Recursive form exploration (v1.3.0)** — Enabled by default in the browser extension panel. `Deep form exploration` walks selectable native dropdowns, custom listboxes and explicitly identified nested ARIA menu/tree branches, radios, checkboxes and multi-select choices. It tests selections, waits for DOM mutations/loading indicators, detects new or changed fields and options, captures each observed dependency path, and attempts to restore the original selections before moving on. `Explore combinations` also tests bounded combinations of independent controls (can be exponentially slower); without it the engine descends only when a dependency is observed. It probes empty search-only dropdowns with configured letters, but a search-restricted server catalog cannot be proven exhaustive.
 
 - `page.html` replays captured branches and submenu paths offline, preserving common unaffected input values where possible.
 - `form-dependencies.json` records states, paths, context-specific options, attempted edges, status, safety limits and warnings. `form-fields.json` and CSV also include changed/new fields with their conditions.
 - Deep exploration blocks non-read fetch/XHR and programmatic form submission by default. `Allow POST in deep mode` is an explicit opt-in for trusted forms whose option lookups use POST. Browser-side guards are best effort, not a sandbox; do not run on a sensitive or auto-saving form. No submission or arbitrary Next/Continue buttons are intentionally clicked.
-- The default bounds are 2,000 selection attempts, 1,000 nested menu branches, 16 levels, 30 minutes and approximately 40 MB of recursive graph data per document. Individual dropdown traversal has its own limits. `observed-paths` means observed branches under the chosen mode, not a proof of a complete backend catalog. `partial` and individual edge outcomes indicate inaccessible, timed-out, skipped or failed branches. Closed shadow roots, cross-origin iframes, CAPTCHA, unrecognized custom widgets, search-only limits, non-reversible widgets, hidden server rules and unvisited multipage forms may not be captured. File inputs are metadata only; the engine never attaches files. Offline fragments reconstruct supported form behavior, not the original backend or arbitrary scripts.
+- The default bounds are 2,000 selection attempts, 1,000 nested menu branches, 16 levels, 2 minutes for the recursive stage, and approximately 40 MB of recursive graph data per document. Interactive exploration is also subject to a shared 4-minute budget and individual dropdown limits; the panel offers an extended mode. Reused lists and unvisited branches are reported as uncertain coverage. `observed-paths` means observed branches under the chosen mode, not a proof of a complete backend catalog. `partial` and individual edge outcomes indicate inaccessible, timed-out, skipped or failed branches. Closed shadow roots, cross-origin iframes, CAPTCHA, unrecognized custom widgets, search-only limits, non-reversible widgets, hidden server rules and unvisited multipage forms may not be captured. File inputs are metadata only; the engine never attaches files. Offline fragments reconstruct supported form behavior, not the original backend or arbitrary scripts.
 - API: `PageFossil.run({recursiveForms:true, recursiveCombinations:true})`; CLI: `--recursive` or `--combinations`. `recursiveMaxBranches`, `recursiveMaxDepth`, `recursiveMaxMs`, `recursiveMaxBytes`, `recursiveSettleMs`, `recursiveLoadingMs`, `recursiveSearch`, and `recursiveAllowPost` can be configured via the API or `PAGEFOSSIL_CONFIG`. Legacy API/CLI captures stay non-recursive unless opted in.
 
 **Deep dropdown traversal (v1.2.0):** PageFossil reads the list from top to bottom with overlapping viewport steps, accumulates unique visible option labels, and repeatedly triggers scroll and wheel events at the bottom. New options, changed rendered rows, changed geometry, and loading indicators restart the completion check. It waits through delayed batches before moving to the next field. `form-fields.json` includes `optionCapture` for custom dropdowns (`observed-end`, `partial`, `search-probed`, or `not-captured`). Partial results are retained and warnings explain safety limits, stalled scrolling, disappearing lists, or an unmet reported ARIA count. `observed-end` is an observed UI endpoint, not proof of an entire server-side catalog. Search-only, query-capped, inaccessible, or very slow unmarked lists may still require site-specific handling; optional type-ahead probing samples configured queries rather than proving catalog completeness. The HTML, CSV and dropdown JSON use the captured options.
@@ -455,7 +479,7 @@ Some security policies block `javascript:` bookmarks. Use the extension (Option 
 <details>
 <summary><b>All dropdowns overlap in an older downloaded HTML</b></summary>
 
-Install v1.3.1, reload the extension and refresh the original webpage. Capture again: the new snapshot excludes tracked temporary listboxes and reconstructs dropdowns on demand. Existing HTML files do not update automatically. If a new capture still overlaps, report the site and a redacted example via the issue template.
+Install v1.3.3, reload the extension and refresh the original webpage. Capture again: the new snapshot excludes tracked temporary listboxes and reconstructs dropdowns on demand. Existing HTML files do not update automatically. If a new capture still overlaps, report the site and a redacted example via the issue template.
 </details>
 
 **Known limits:** deep exploration captures observed dependency paths within configured bounds; server-side search lists may be incomplete; closed shadow roots and inaccessible cross-origin frames are not fully captured; arbitrary multi-page workflows and original server validation are not recreated. A selected value shown as plain text in a custom widget may not be cleared by *Redact*; passwords are never copied.
@@ -525,7 +549,7 @@ npm run build
 npm run test:unit
 git status
 git add .
-git commit -m "Update PageFossil to v1.3.1"
+git commit -m "Update PageFossil to v1.3.3"
 git push origin main
 ```
 
@@ -546,8 +570,8 @@ The `docs/.nojekyll` file enables direct static hosting. GitHub Pages is optiona
 
 ```bash
 npm run pack:extension
-git tag v1.3.1
-git push origin v1.3.1
+git tag v1.3.3
+git push origin v1.3.3
 ```
 
 On GitHub, open **Releases → Draft a new release**, select the tag and attach `dist/pagefossil-extension.zip` (the built ZIP is ignored by Git by design). Add release notes from [CHANGELOG.md](CHANGELOG.md). Optionally upload `assets/social-preview.png` in the repository's social preview settings and add topics such as `web-archiving`, `chrome-extension`, `form-extraction`, `offline-html`, `dropdown`.
@@ -558,6 +582,7 @@ On GitHub, open **Releases → Draft a new release**, select the tag and attach 
 - [ ] "Pick mode": click only the elements you point at, instead of detecting menus
 - [x] Recursive capture for supported dependent dropdowns (v1.3.0)
 - [x] Closed-state offline dropdown replay (v1.3.1)
+- [x] Compact results and bounded nested exploration (v1.3.2)
 - [ ] More site-specific verification and coverage diagnostics
 - [ ] Firefox and Safari extension builds
 - [ ] Optional compression for the ZIP bundle

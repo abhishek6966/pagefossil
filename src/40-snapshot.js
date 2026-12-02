@@ -40,7 +40,7 @@
         css += wrap(sheet, fixUrls([...sheet.cssRules].map(r => r.cssText).join('\n'), base));
       } catch (e) {
         if (sheet.href) {
-          try { css += wrap(sheet, fixUrls(await (await ctx.nativeFetch(sheet.href)).text(), sheet.href)); }
+          try { css += wrap(sheet, fixUrls(await ctx.fetchAsset(sheet.href, r=>r.text()), sheet.href)); }
           catch (e2) { extra.push(sheet.href); }
         }
       }
@@ -241,12 +241,12 @@
     if (isMain) ctx.progress(0.02, 'Preparing');
     await eng.prepare();
     await eng.captureDropdowns(0.05, 0.40);
-    if (cfg.recursiveForms) {
+    if (cfg.recursiveForms && !eng.savedOptions) {
       if(isMain) ctx.progress(0.40,'Exploring dependent fields');
       const report = await exploreForms(doc,win,ctx,eng,frameName);
       ctx.recursive.push(report);
     }
-    if (cfg.recordToggles) await eng.recordToggles(0.40, 0.58); else ctx.log('Menu recording is off');
+    if (cfg.recordToggles && !eng.savedOptions) await eng.recordToggles(0.40, 0.58); else ctx.log('Menu recording is off');
 
     // Even if the site ignores synthetic Escape/blur, the clone is cleaned independently.
     await eng.closeAll();

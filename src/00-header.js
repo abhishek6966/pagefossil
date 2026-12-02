@@ -21,6 +21,10 @@
    * window.PAGEFOSSIL_CONFIG (set before loading) or PageFossil.run({...}).
    * ------------------------------------------------------------------ */
   const DEFAULTS = {
+    quickCapture: false,      // panel defaults to Quick; API retains exhaustive defaults
+    quickBranchSamples: 3,    // no-dependency samples before deferring large flat catalogs
+    suspiciousListCount: 500, // probe potentially capped searchable result sets
+    cappedSearchMaxMs: 60000, // per-catalog search recovery budget
     inlineImages: true,       // embed <img> files as data URIs
     inlineFonts: true,        // embed web fonts so the page looks right offline
     inlineCssImages: false,   // also embed CSS background images (bigger files)
@@ -31,7 +35,11 @@
     scrollIdleMs: 4000,       // quiet time at the bottom before declaring an observed end
     scrollProbeMs: 1000,      // re-trigger bottom loading while waiting
     scrollLoadingMs: 45000,   // maximum wait without progress while a loading indicator is active
-    scrollMaxMs: 900000,      // per-list safety ceiling (15 minutes)
+    scrollMaxMs: 90000,       // per-list safety ceiling (90 seconds)
+    captureMaxMs: 240000,     // shared interactive exploration budget (4 minutes)
+    restoreMaxMs: 12000,      // separate rollback allowance per active branch
+    assetTimeoutMs: 10000,    // per asset, including response body
+    assetMaxMs: 30000,        // shared asset embedding budget
     preScroll: true,          // scroll the page once so lazy content loads
     recordToggles: true,      // record click / hover menus that are not ARIA dropdowns
     maxToggles: 60,           // how many such candidates to test
@@ -47,7 +55,10 @@
     recursiveMaxBranches: 2000,
     recursiveMaxMenuBranches: 1000,
     recursiveMaxDepth: 16,
-    recursiveMaxMs: 1800000,   // total safety budget (30 minutes)
+    recursiveMaxMs: 120000,    // shared recursive stage budget (2 minutes)
+    recursiveSearchWaitMs: 1800, // exact type-ahead result polling
+    recursiveContextMaxMs: 35000, // one contextual option scan
+    recursiveVerifyAll: false, // opt in to re-scan unchanged custom controls
     recursiveMaxBytes: 40000000, // graph storage budget
     recursiveSettleMs: 1800,
     recursiveLoadingMs: 45000,
@@ -108,7 +119,7 @@
   function makeCtx(cfg, hooks) {
     hooks = hooks || {};
     const ctx = {
-      cfg, hooks, cancelled: false, disposers: [], cache: new Map(),
+      cfg, hooks, cancelled: false, finishRequested: false, scanDeadline: Date.now() + Math.max(1, cfg.captureMaxMs), stageDeadline: Infinity, restoreDeadline: 0, assetDeadline: 0, disposers: [], cache: new Map(),
       stats: { dropdowns: 0, dropdownsEmpty: 0, options: 0, toggles: 0, fields: 0, images: 0, imagesInlined: 0,
                fonts: 0, iframes: 0, iframesSkipped: 0, shadowRoots: 0, canvases: 0 },
       warnings: [], fields: [], recursive: [], pageUrl: '',
@@ -122,15 +133,26 @@
     ctx.warn = m => { ctx.warnings.push(m); ctx.log('Warning: ' + m); };
     ctx.progress = (f, label) => { try { hooks.progress && hooks.progress(Math.max(0, Math.min(1, f)), label || ''); } catch (e) {} };
     ctx.check = () => { if (ctx.cancelled) throw new Error('cancelled'); };
+    ctx.scanExpired = () => { ctx.check(); return ctx.restoreDeadline ? Date.now() >= ctx.restoreDeadline : ctx.finishRequested || Date.now() >= Math.min(ctx.scanDeadline, ctx.stageDeadline); };
+    ctx.fetchAsset = async (url, read) => {
+      ctx.check();
+      if (!ctx.assetDeadline) ctx.assetDeadline = Date.now() + cfg.assetMaxMs;
+      const time = Math.min(cfg.assetTimeoutMs, ctx.assetDeadline - Date.now());
+      if (time <= 0) throw new Error('asset-budget');
+      const controller = new AbortController();
+      let timer;
+      try { return await Promise.race([
+        (async () => { const r = await ctx.nativeFetch(url, {signal: controller.signal}); if (!r.ok) throw new Error('asset-response'); return await read(r); })(),
+        new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error('asset-timeout')); }, time); })
+      ]); } finally { clearTimeout(timer); }
+    };
     ctx.sleep = async ms => { ctx.check(); await sleepRaw(ms); ctx.check(); };
     ctx.dispose = () => { ctx.disposers.splice(0).forEach(fn => { try { fn(); } catch (e) {} }); };
     ctx.fetchData = url => {
       if (ctx.cache.has(url)) return ctx.cache.get(url);
       const p = (async () => {
         try {
-          const r = await ctx.nativeFetch(url);
-          if (!r.ok) return null;
-          const b = await r.blob();
+          const b = await ctx.fetchAsset(url, r => r.blob());
           if (b.size > cfg.maxAssetBytes) return null;
           return await new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = rej; f.readAsDataURL(b); });
         } catch (e) { return null; }

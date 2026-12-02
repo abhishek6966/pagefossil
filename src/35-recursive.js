@@ -2,7 +2,9 @@
      Each captured state owns its exact option lists and sanitized offline form fragment. */
   async function exploreForms(doc, win, ctx, eng, frame) {
     const cfg = ctx.cfg, started = Date.now(), scopes = [], notes = new Set();
-    let attempts = 0, serial = 0, stopped = false, totalBytes = 0;
+    let attempts = 0, serial = 0, stopped = false, totalBytes = 0, reused = 0;
+    const previousStage = ctx.stageDeadline;
+    ctx.stageDeadline = Math.min(previousStage, started + cfg.recursiveMaxMs);
     const baseOpts = eng.optsMap, baseInfo = Object.assign({}, eng.captureInfo), initialCaptures = [];
     const SEL = 'input:not([type=hidden]):not([type=submit]):not([type=reset]):not([type=button]):not([type=image]),select,textarea,[role="combobox"],[aria-haspopup="listbox"],[aria-haspopup="tree"],input[aria-autocomplete]';
     const excluded = e => !!e.closest('[data-pagefossil-ui],[aria-hidden="true"], [role="listbox"], [role="menu"], [role="tree"]') || (cfg.excludeSelectors || []).some(s => { try { return !!e.closest(s); } catch (_) { return false; } });
@@ -10,10 +12,10 @@
     const controls = scope => [...scope.querySelectorAll(SEL)].filter(eligible);
     const isCustom = e => e.tagName !== 'SELECT' && (e.hasAttribute('data-ddid') || e.matches('[role="combobox"],[aria-haspopup="listbox"],[aria-haspopup="tree"],input[aria-autocomplete]'));
     const notify = m => { if (!notes.has(m)) { notes.add(m); ctx.warn('Recursive capture: ' + m); } };
-    const budget = () => {
+    const budget = (activeBranch = false) => {
       ctx.check();
       if (stopped) return false;
-      if (attempts >= cfg.recursiveMaxBranches || Date.now() - started >= cfg.recursiveMaxMs || totalBytes >= cfg.recursiveMaxBytes) {
+      if (ctx.scanExpired() || (!activeBranch && attempts >= cfg.recursiveMaxBranches) || totalBytes >= cfg.recursiveMaxBytes) {
         notify('Safety budget reached; remaining branches were not explored.'); stopped = true; return false;
       }
       return true;
@@ -27,10 +29,11 @@
     async function settle(scope) {
       // Observe real DOM changes and busy flags rather than assuming a fixed AJAX delay.
       let last = Date.now(), first = last;
-      const mo = new win.MutationObserver(records => { if (records.some(r => !/^data-(?:pf|dd)/.test(r.attributeName || ''))) last = Date.now(); });
+      const mo = new win.MutationObserver(records => { if (records.some(r => !/^data-(?:pf|dd)/.test(r.attributeName || '') && !r.target.closest?.('[data-pagefossil-ui]'))) last = Date.now(); });
       mo.observe(scope, { childList: true, subtree: true, attributes: true, characterData: true });
       try {
         while (true) {
+          if (ctx.scanExpired()) { notify('Selection settling stopped at the capture budget.'); return false; }
           await sleep(Math.min(250, cfg.recursiveSettleMs));
           const now = Date.now();
           const busy = [...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"], [class*="spinner"], [class*="loading"]')].some(e => visible(e) && (e.getAttribute('aria-busy') === 'true' || e.getAttribute('role') === 'progressbar' || /loading|spinner/i.test(String(e.className))));
@@ -99,18 +102,24 @@
           }
           return [];
         }
-        async function describe(initial, path) {
+        async function describe(initial, path, prior, reuse, selectedKey) {
           const fields=[], opts={}, hierarchy={};
           for (const x of tag()) {
             const e=x.e, dd=e.getAttribute('data-ddid'); let options=[], optionValues=[], status='native', tree=null;
             if (x.type==='dropdown') {
-              if (initial && Object.prototype.hasOwnProperty.call(baseOpts,dd)) { options=baseOpts[dd]; status=baseInfo[dd]?.status||'observed-end'; }
-              else if (enabled(e) && budget()) { const r=await eng.captureContext(e,dd); options=r.options; status=r.status; }
-              else status='disabled';
+              const prev = prior?.fields.find(f => f.key === x.key && f.dropdownId === dd && (reuse || (!cfg.recursiveVerifyAll && !cfg.recursiveCombinations && x.key===selectedKey && (f.optionCapture==='search-probed'||prior.hierarchy[dd]))));
+              if (prev) { options=prev.options; status=prev.optionCapture; tree=prior.hierarchy[dd]||null; if(tree)hierarchy[dd]=tree; reused++; }
+              else if (initial && Object.prototype.hasOwnProperty.call(baseOpts,dd)) { options=baseOpts[dd]; status=baseInfo[dd]?.status||'observed-end'; }
+              else if (enabled(e) && budget(true)) { const r=await eng.captureContext(e,dd); options=r.options; status=r.status; }
+              else status=enabled(e)?'partial':'disabled';
               // Probe explicitly hierarchical controls even if their root capture looked flat.
-              if (enabled(e) && budget() && (e.getAttribute('aria-haspopup')==='tree' || eng.captureInfo[dd]?.hasHierarchy || e.getAttribute('aria-haspopup')==='menu')) {
+              if (!prev && enabled(e) && budget(true) && (e.getAttribute('aria-haspopup')==='tree' || eng.captureInfo[dd]?.hasHierarchy || e.getAttribute('aria-haspopup')==='menu')) {
                 tree=await eng.captureHierarchy(e,dd); if(tree){ hierarchy[dd]=tree; if(tree.status==='partial') notify('A nested menu has unexplored or inaccessible branches.'); }
               }
+              // A discovered implicit hierarchy belongs to the control, not its selected leaf.
+              // Reuse it if root choices are identical; do not treat loss of ARIA hints
+              // during a leaf selection as a new tier and recurse into the same tree again.
+              if(!tree && prior?.hierarchy[dd] && same(options,prior.opts[dd])) { tree=prior.hierarchy[dd]; hierarchy[dd]=tree; }
               opts[dd]=options;
               if(initial) initialCaptures.push({id:dd,options,info:eng.captureInfo[dd]||{status}});
               if (enabled(e) && !['observed-end'].includes(status)) notify('A custom dropdown has unverified option coverage: '+(labelFor(doc,e)||dd)+' ('+status+').');
@@ -121,7 +130,7 @@
           return { fields,opts,hierarchy };
         }
         // Compare dependencies, excluding the choice itself. A changed list, field, visibility, or required flag is a new state.
-        const signature = d => JSON.stringify(d.fields.map(f=>[f.key,f.label,f.type,f.required,f.disabled,f.placeholder,f.options,f.optionValues,f.choices,f.dropdownId&&d.hierarchy[f.dropdownId]||null]));
+        const signature = d => JSON.stringify(d.fields.map(f=>[f.key,f.label,f.type,f.required,f.disabled,f.placeholder,f.options,f.optionValues,f.choices.filter(c=>!d.hierarchy[f.dropdownId]?.nodes.some(n=>n.path.length&&same(n.path,c.path))),f.dropdownId&&d.hierarchy[f.dropdownId]||null]));
         function liveSignature() { return JSON.stringify(tag().map(x=>[x.key,x.type,enabled(x.e),x.e.required,[...x.e.options||[]].map(o=>[o.value,txt(o),o.disabled])])); }
         const original = node => new Map(tag().map(x=>{const value=selected(x), f=node.fields.find(z=>z.key===x.key), match=f?.choices.filter(c=>c.value===value)||[]; return [x.key,{type:x.type,value,path:match.length===1?match[0].path:undefined}];}));
         const setNative = (e, value) => {
@@ -134,68 +143,119 @@
         const same = (a,b)=>JSON.stringify(a)===JSON.stringify(b);
         async function choose(field,choice) {
           const x=get(field.key); if(!x||!enabled(x.e)) return false;
-          if (field.type==='dropdown') return eng.selectContext(x.e,field.dropdownId,choice.path||[choice.label]);
+          if (field.type==='dropdown') return eng.selectContext(x.e,field.dropdownId,choice.path||[choice.label],true);
           if (field.type==='select-multiple') { const v=selected(x); setNative(x.e,v.includes(choice.value)?v.filter(a=>a!==choice.value):[...v,choice.value]); return true; }
           if (field.type==='radio'||field.type==='checkbox'||field.type==='select') { setNative(x.e,choice.value); return same(selected(x),choice.value); }
           return false;
         }
         async function restore(saved) {
+          const oldDeadline = ctx.restoreDeadline;
+          // All nested unwinding shares one rollback window rather than a fresh timeout per depth.
+          ctx.restoreDeadline = oldDeadline || (ctx.rollbackDeadline ||= Date.now() + cfg.restoreMaxMs);
+          try {
           // Reapply parent first, then restored descendants; selecting a parent can recreate DOM nodes.
           for(let pass=0;pass<2;pass++) {
             for(const [k,v] of saved) {
+              if(ctx.scanExpired()) break;
               const x=get(k); if(!x||same(selected(x),v.value))continue;
               if(!enabled(x.e))continue;
               if(x.type==='dropdown') {
                 if(v.value==='') await eng.clearContext(x.e);
                 else await eng.selectContext(x.e,x.e.getAttribute('data-ddid'),v.path||[v.value]);
-                await sleep(cfg.recursiveSettleMs);
-              } else if(/^(radio|checkbox|select|select-multiple)$/.test(x.type)) { setNative(x.e,v.value); await sleep(cfg.recursiveSettleMs); }
+                await sleep(Math.min(250,cfg.recursiveSettleMs));
+              } else if(/^(radio|checkbox|select|select-multiple)$/.test(x.type)) { setNative(x.e,v.value); await sleep(Math.min(250,cfg.recursiveSettleMs)); }
               // Free text is not actively altered by the explorer; do not send it through arbitrary input handlers.
               else if(!/^(file|password)$/.test(x.type) && x.e.value!==v.value) { try { x.e.value=v.value; } catch(_){} }
             }
           }
-          await settle(scope);
+          if(!ctx.scanExpired()) await settle(scope);
           return [...saved].every(([k,v])=>{const x=get(k);return x&&same(selected(x),v.value);});
+          } finally { ctx.restoreDeadline=oldDeadline; }
         }
         function addNode(d,path) {
           const html=safeFragment(scope); totalBytes+=html.length*2+JSON.stringify(d).length*2;
           const n={id:nodes.length,path,fields:d.fields,opts:d.opts,hierarchy:d.hierarchy,html,edges:[]}; nodes.push(n); return n;
         }
-        async function visit(node,used,depth) {
+        async function visit(node,used,depth,changedKeys=null) {
           if(!budget())return;
           if(depth>=cfg.recursiveMaxDepth){notify('Maximum recursive depth reached.');return;}
           const tokenFor=(f,ch)=>f.type==='select-multiple'&&cfg.recursiveCombinations?f.key+'|multi|'+ch.value:f.key;
-          const candidates=node.fields.filter(f=>f.choices.some(ch=>!used.has(tokenFor(f,ch)))&&!(f.type==='radio'&&f.selected===true));
+          const candidates=node.fields.filter(f=>(!changedKeys||changedKeys.has(f.key)||cfg.recursiveCombinations)&&f.choices.some(ch=>!used.has(tokenFor(f,ch)))&&!(f.type==='radio'&&f.selected===true));
           // Prefer native parents and small catalogs; do not skip large catalogs, but respect the total budget.
           candidates.sort((a,b)=>(a.type==='dropdown')-(b.type==='dropdown')||a.choices.length-b.choices.length);
           for(const f of candidates) {
+            let stableSamples=0, dependencyFound=false;
             for(const ch of f.choices) {
+              if(cfg.quickCapture && !cfg.recursiveVerifyAll && !cfg.recursiveCombinations && !dependencyFound && !node.hierarchy[f.dropdownId] && f.choices.length>12 && stableSamples>=cfg.quickBranchSamples){
+                notify('Quick mode sampled '+stableSamples+' stable choices in '+(f.label||f.key)+'; remaining dependency branches are unverified. All collected option labels are retained.');break;
+              }
               if(used.has(tokenFor(f,ch)))continue;
+              if(node.hierarchy[f.dropdownId]?.nodes.some(n=>n.path.length && same(n.path,ch.path)))continue;
               if(!budget())return;
               const live=get(f.key); if(!live||!enabled(live.e))continue;
               if(f.type!=='select-multiple'&&same(selected(live),ch.value))continue;
               if(f.type==='dropdown' && live.e.tagName!=='INPUT' && !f.choices.some(c=>c.value===selected(live)) && !eng.clearControl(live.e)) { notify('Skipped non-reversible custom choice '+f.label+' (no clear control).'); break; }
               const saved=original(node), baseline=liveSignature(); attempts++;
+              const beforeRequests=ctx.activity.requests.length;
+              let externalChange=false;
+              const anchor=live.e.closest('[class*="control"]')||live.e;
+              const relevant = r => {
+                if (/^data-(?:pf|dd)/.test(r.attributeName||'')) return false;
+                const el=r.target.nodeType===1?r.target:r.target.parentElement;
+                if(!el || anchor.contains(el) || el.closest('[data-pagefossil-ui],[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]')) return false;
+                // Menu portal mount/unmount itself is not a form dependency.
+                if(r.type==='childList') {
+                  const items=[...r.addedNodes,...r.removedNodes].filter(n=>n.nodeType===1);
+                  if(items.length && items.every(n=>n.matches('[role="listbox"],[role="tree"],[role="menu"],[class*="-menu"],[class*="__menu"]'))) return false;
+                }
+                return true;
+              };
+              const watcher=new win.MutationObserver(rs=>{if(rs.some(relevant))externalChange=true;});
+              watcher.observe(scope,{subtree:true,childList:true,attributes:true,characterData:true});
               ctx.log('  branch '+attempts+': '+(f.label||f.key)+' → '+ch.label);
+              if(!frame)ctx.progress(0.40+0.12*Math.min(1,(Date.now()-started)/Math.max(1,cfg.recursiveMaxMs)), 'Exploring branch '+attempts+' · '+(f.label||f.key));
               const edge={key:f.key,value:ch.value,label:ch.label,path:ch.path||undefined,target:null,status:'unverified'}; node.edges.push(edge);
               let applied=false, child=null;
               try {
                 applied=await choose(f,ch); if(!applied){edge.status='selection-failed';notify('Could not select an exact option in '+(f.label||f.key));continue;}
+                if(applied.drill) {
+                  const path=ch.path||[ch.label];
+                  const tree=node.hierarchy[f.dropdownId] ||= {nodes:[{path:[],options:f.options.map(label=>({label,expandable:false,disabled:false}))}],status:'observed-end'};
+                  const parent=tree.nodes.find(n=>same(n.path,path.slice(0,-1)));
+                  const entry=parent?.options.find(o=>o.label===ch.label); if(entry)entry.expandable=true;
+                  if(!tree.nodes.some(n=>same(n.path,path)))tree.nodes.push({path,options:applied.drill});
+                  if(applied.status!=='observed-end'){tree.status='partial';notify('A discovered submenu was only partially captured.');}
+                  // Continue drilling via the same queue; paths, not repeated labels, identify choices.
+                  for(const o of applied.drill) if(!o.disabled && path.length<cfg.recursiveMaxDepth && !f.choices.some(c=>same(c.path,[...path,o.label]))) f.choices.push({value:o.label,label:o.label,path:[...path,o.label]});
+                  if(path.length>=cfg.recursiveMaxDepth)notify('Maximum nested path depth reached.');
+                  dependencyFound=true; edge.status='submenu'; continue;
+                }
                 if(!await settle(scope)){edge.status='loading-timeout';continue;}
                 // Capture every currently visible custom field in context, since its remote choices may change without DOM mutation.
-                const d=await describe(false,[...node.path, {key:f.key,label:f.label,value:ch.value,optionPath:ch.path}]);
+                if(watcher.takeRecords().some(relevant))externalChange=true;
+                const unchanged = liveSignature()===baseline && !externalChange && ctx.activity.requests.length===beforeRequests;
+                const reuse = unchanged && !cfg.recursiveCombinations && !cfg.recursiveVerifyAll;
+                const d=await describe(false,[...node.path, {key:f.key,label:f.label,value:ch.value,optionPath:ch.path}],node,reuse,f.key);
+                if(!budget(true)){edge.status='budget-partial'; if(signature(d)!==signature(node)){const path=[...node.path,{key:f.key,label:f.label,value:ch.value,optionPath:ch.path}]; child=addNode(d,path);edge.target=child.id;} continue;}
                 const changed=signature(d)!==signature(node);
                 if(changed||cfg.recursiveCombinations){
+                  dependencyFound=true;
                   const path=[...node.path,{key:f.key,label:f.label,value:ch.value,optionPath:ch.path}];
                   child=addNode(d,path); edge.target=child.id; edge.status='captured';
                   const next=new Set(used); next.add(tokenFor(f,ch));
                   // A select may replace its own menu with another tier. Permit re-entry if its options changed.
-                  const cf=d.fields.find(z=>z.key===f.key); if(cf&&JSON.stringify(cf.choices)!==JSON.stringify(f.choices))next.delete(f.key);
-                  await visit(child,next,depth+1);
-                } else edge.status='no-observed-dependency';
+                  const cf=d.fields.find(z=>z.key===f.key);
+                  const leafChoices=(field,state)=>field.choices.filter(c=>!state.hierarchy[field.dropdownId]?.nodes.some(n=>n.path.length&&same(n.path,c.path)));
+                  if(cf&&cf.optionCapture!=='partial'&& !same(leafChoices(cf,d),leafChoices(f,node)))next.delete(f.key);
+                  const previousFields=new Map(node.fields.map(f=>[f.key,JSON.stringify([f.type,f.label,f.required,f.disabled,f.options,f.optionValues,leafChoices(f,node)])]));
+                  const changedKeys=new Set(d.fields.filter(f=>previousFields.get(f.key)!==JSON.stringify([f.type,f.label,f.required,f.disabled,f.options,f.optionValues,leafChoices(f,d)])).map(f=>f.key));
+                  await visit(child,next,depth+1,changedKeys);
+                } else {edge.status='no-observed-dependency';stableSamples++;}
               } catch(e) { if(String(e?.message)==='cancelled')throw e; edge.status='error'; notify('Branch failed: '+String(e?.message||e)); }
               finally {
+                watcher.disconnect();
                 if(!ctx.cancelled) {
+                  if(!ctx.scanExpired())ctx.rollbackDeadline=0;
                   if(!await restore(saved)||liveSignature()!==baseline){notify('Original form state could not be fully restored after '+(f.label||f.key)+'. Exploration stopped to avoid further changes.'); stopped=true;edge.restored=false;}
                 } else { // cancellation still attempts immediate native rollback without waiting for capture hooks
                   for(const [k,v] of saved){const x=get(k);if(x&&/^(radio|checkbox|select|select-multiple)$/.test(x.type)){try{setNative(x.e,v.value);}catch(_){}}}
@@ -208,15 +268,19 @@
         const initial=await describe(true,[]), rootNode=addNode(initial,[]);
         Object.assign(eng.hierarchy,initial.hierarchy);
         await visit(rootNode,new Set(),0);
+        Object.assign(eng.hierarchy,rootNode.hierarchy);
+        // Root choices are retained, even when a leaf could not be explored.
         scopes.push({id:sid,frame:frame||'',nodes,issues});
       }
     } finally {
+      ctx.stageDeadline=previousStage; ctx.restoreDeadline=0; ctx.rollbackDeadline=0;
       restoreGuard(); if(fp){try{fp.submit=submit;fp.requestSubmit=requestSubmit;}catch(_){}}
       for(const k of Object.keys(eng.captureInfo))delete eng.captureInfo[k]; Object.assign(eng.captureInfo,baseInfo);
       initialCaptures.forEach(x=>eng.mergeInitial(x.id,x.options,x.info));
     }
     if(ctx.activity.requests.filter(r=>r.blocked).length>beforeBlocked)notify('The read-only guard blocked page requests; remote options may be incomplete.');
-    const report={version:1,mode:cfg.recursiveCombinations?'bounded-combinations':'dependency-paths',status:notes.size||stopped?'partial':'observed-paths',attempts,limits:{branches:cfg.recursiveMaxBranches,depth:cfg.recursiveMaxDepth,ms:cfg.recursiveMaxMs,bytes:cfg.recursiveMaxBytes},warnings:[...notes],scopes};
+    if(reused)notify('Previously captured custom lists reused in stable contexts or after selecting known nested/search results; hidden or server-only dependencies may be incomplete. Enable full verification for a slower re-scan.');
+    const report={version:1,reused,mode:cfg.recursiveCombinations?'bounded-combinations':'dependency-paths',status:notes.size||stopped?'partial':'observed-paths',attempts,limits:{branches:cfg.recursiveMaxBranches,depth:cfg.recursiveMaxDepth,ms:cfg.recursiveMaxMs,bytes:cfg.recursiveMaxBytes},warnings:[...notes],scopes};
     eng.recursive=report;
     ctx.log('Recursive capture: '+attempts+' selection attempts, '+scopes.reduce((n,s)=>n+s.nodes.length,0)+' form states.');
     return report;

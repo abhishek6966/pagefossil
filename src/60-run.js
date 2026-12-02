@@ -39,6 +39,8 @@
       const html = await processDocument(document, root, ctx, 0, '', document.baseURI);
       ctx.progress(0.97, 'Packaging');
 
+      if(ctx.finishRequested)ctx.warn('Capture finished early at your request; remaining interactions may be incomplete.');
+      if(Date.now()>=ctx.scanDeadline)ctx.warn('Shared capture time budget reached; remaining interactions may be incomplete.');
       const fields = ctx.fields;
       // Preserve context-specific variants; do not flatten dependent lists into misleading global options.
       for (const report of ctx.recursive) for (const scope of report.scopes) {
@@ -86,6 +88,7 @@
   }
 
   function cancel() { if (currentCtx) currentCtx.cancelled = true; }
+  function finishCapture() { if (currentCtx) currentCtx.finishRequested = true; }
 
   /* ---------- packaging ---------- */
   const README_TXT = [

@@ -38,6 +38,8 @@ Options
   --no-iframes         Do not capture iframes
   --recursive          Explore conditional and nested form options (read-only selection guard)
   --combinations       Also explore independent choice combinations (bounded, slow)
+  --verify-all         Re-scan unchanged custom lists (slower)
+  --extended           Extended interactive budget (10 min; recursive 6 min)
   --recursive-post     Allow POST during recursive selection (trusted forms only)
   --typeahead          Probe type-ahead dropdowns by typing a-z (slow)
   --redact             Do not copy anything typed into the form
@@ -71,6 +73,8 @@ function parse(argv) {
     else if (a === '--no-iframes') o.cfg.includeIframes = false;
     else if (a === '--recursive') o.cfg.recursiveForms = true;
     else if (a === '--combinations') { o.cfg.recursiveForms = true; o.cfg.recursiveCombinations = true; }
+    else if (a === '--verify-all') { o.cfg.recursiveForms = true; o.cfg.recursiveVerifyAll = true; }
+    else if (a === '--extended') Object.assign(o.cfg,{captureMaxMs:600000,recursiveMaxMs:360000,recursiveContextMaxMs:90000,scrollMaxMs:180000});
     else if (a === '--recursive-post') o.cfg.recursiveAllowPost = true;
     else if (a === '--typeahead') o.cfg.typeaheadProbe = true;
     else if (a === '--redact') o.cfg.redactValues = true;

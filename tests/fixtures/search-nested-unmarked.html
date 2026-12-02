@@ -1,0 +1,13 @@
+<!doctype html><html><body>
+<form><label for="pick">School</label><div class="select__control"><input id="pick" role="combobox" aria-controls="root" aria-expanded="false"><button type="button" aria-label="Clear selection" id="clear">Clear</button></div>
+<div id="root" role="listbox" hidden></div><div id="sub" role="listbox" hidden></div><div id="dependent"></div></form>
+<script>
+const p=document.getElementById('pick'),r=document.getElementById('root'),s=document.getElementById('sub'),d=document.getElementById('dependent');
+let pending=0;const regions={'Alpha Region':['Alpha College','Alpha Institute'],'Beta Region':['Beta College','Beta Institute']};
+function close(){++pending;r.hidden=true;s.hidden=true;p.setAttribute('aria-expanded','false')}
+function search(){const token=++pending,term=p.value.toLowerCase();s.hidden=true;r.hidden=false;p.setAttribute('aria-expanded','true');r.innerHTML='<div role="status">Type to search</div>';if(!term)return;r.setAttribute('aria-busy','true');setTimeout(()=>{if(token!==pending)return;r.removeAttribute('aria-busy');r.innerHTML=Object.keys(regions).filter(k=>k.toLowerCase().includes(term)).map(k=>'<div role="option">'+k+'</div>').join('')||'<div role="status">No results</div>';},180)}
+p.onclick=search;p.oninput=search;p.onkeydown=e=>{if(e.key==='Escape')close()};
+r.onclick=e=>{if(e.target.getAttribute('role')!=='option')return;const name=e.target.textContent,token=++pending;s.hidden=false;s.innerHTML='<div role="status">Loading</div>';s.setAttribute('aria-busy','true');setTimeout(()=>{if(token!==pending)return;s.removeAttribute('aria-busy');s.innerHTML=regions[name].map(k=>'<div role="option">'+k+'</div>').join('')},180)};
+s.onclick=e=>{if(e.target.getAttribute('role')!=='option')return;p.value=e.target.textContent;d.innerHTML='<label for="degree">'+p.value+' degree</label><select id="degree"><option value="">Choose</option><option value="b">Bachelor</option><option value="m">Master</option></select>';close()};
+document.getElementById('clear').onclick=()=>{p.value='';d.innerHTML='';r.removeAttribute('aria-busy');s.removeAttribute('aria-busy');close()};
+</script></body></html>

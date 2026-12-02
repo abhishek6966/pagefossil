@@ -9,6 +9,7 @@
     open: openPanel,
     close: closePanel,
     cancel: cancel,
+    finish: finishCapture,
     toZip: toZip,
     zipBase64: zipBase64,
     save: saveResult,
